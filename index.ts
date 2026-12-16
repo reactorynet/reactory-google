@@ -8,6 +8,7 @@ import Middlewares from './middleware';
 import CliCommands from './cli';
 import routes from './routes';
 import { GOOGLE_MACROS, GOOGLE_TOOLS } from './ai';
+import env from './env';
 
 const ReactoryGoogleModule: Reactory.Server.IReactoryModule = {
   id: 'reactory-google',
@@ -17,6 +18,7 @@ const ReactoryGoogleModule: Reactory.Server.IReactoryModule = {
   description: 'Google Workspace integration — Gmail, Calendar, Drive, Docs, Sheets, Contacts, Tasks',
   dependencies: ['core.ReactoryServer@1.0.0'],
   priority: 99,
+  env,
   graphDefinitions: GraphqlDefinitions,
   workflows: Workflows,
   forms: Forms,
