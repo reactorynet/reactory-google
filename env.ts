@@ -1,0 +1,73 @@
+/**
+ * The environment variables this module uses, shown on the `/environment` page.
+ * Set `secret: true` for a value that must never be shown.
+ */
+const env = [
+  {
+    key: 'GOOGLE_CLIENT_ID',
+    description: 'Client id of the Google OAuth application.',
+  },
+  {
+    key: 'GOOGLE_CLIENT_SECRET',
+    description: 'Client secret of the Google OAuth application.',
+    secret: true,
+  },
+  {
+    key: 'GOOGLE_REDIRECT_URI',
+    description: 'URL Google sends users back to after they connect their account.',
+  },
+  {
+    key: 'GOOGLE_TOKEN_ENCRYPTION_KEY',
+    description: 'Key used to encrypt stored Google access tokens.',
+    secret: true,
+  },
+  {
+    key: 'GOOGLE_AUTH_SUCCESS_REDIRECT',
+    description: 'Page to open after a Google account is connected. Built from REACTORY_APPLICATION_URL when not set.',
+  },
+  {
+    key: 'GOOGLE_AUTH_FAILURE_REDIRECT',
+    description: 'Page to open when a Google account cannot be connected. Built from REACTORY_APPLICATION_URL when not set.',
+  },
+  {
+    key: 'GOOGLE_WEBHOOK_BASE_URL',
+    description: 'Public base URL that Google sends calendar and mail notifications to.',
+  },
+  {
+    key: 'GOOGLE_PUBSUB_VERIFICATION_TOKEN',
+    description: 'Token used to verify notifications from Google.',
+    secret: true,
+  },
+  {
+    key: 'GOOGLE_CLOUD_PROJECT_ID',
+    description: 'Google Cloud project id used by the workspace assistant.',
+  },
+  {
+    key: 'GOOGLE_AI_STUDIO_API_KEY',
+    description: 'Google AI Studio API key used by the AI agents.',
+    secret: true,
+  },
+  {
+    key: 'GOOGLE_AI_STUDIO_BASE_URL',
+    description: 'Base URL of the Google AI API for the workspace assistant.',
+  },
+  {
+    key: 'GOOGLE_AI_STUDIO_PROJECT_ID',
+    description: 'Google Cloud project id used with Google AI Studio.',
+  },
+  {
+    key: 'GOOGLE_AI_STUDIO_MODEL_ID',
+    description: 'Gemini model the AI agents use.',
+    defaultValue: 'gemini-2.5-pro',
+  },
+  {
+    key: 'REACTORY_APPLICATION_URL',
+    description: 'Public URL of the web application. Used to send users back after they sign in to an external service.',
+  },
+  {
+    key: 'APP_DATA_ROOT',
+    description: 'Root folder for application data and CDN content that the server reads and writes. REACTORY_DATA is used when this is not set.',
+  },
+];
+
+export default env;
