@@ -118,21 +118,11 @@ reactory-google/
   middleware/
     index.ts
   cli/
-    index.ts                # CLI commands (google:connect, google:sync, google:status, google:revoke)
+    index.ts                # CLI commands (google:auth-status, google:list-connections, google:sync-gmail, google:sync-calendar)
   ai/
     index.ts                # Exports GOOGLE_MACROS and GoogleWorkspacePersona
     macros/
-      index.ts              # 10 macro definitions array
-      SendEmailMacro.ts     # AI tool: send email via Gmail
-      SearchEmailMacro.ts   # AI tool: search Gmail messages
-      CreateEventMacro.ts   # AI tool: create Calendar event
-      ListEventsMacro.ts    # AI tool: list upcoming Calendar events
-      SearchDriveMacro.ts   # AI tool: search Drive files
-      ReadSheetMacro.ts     # AI tool: read Sheets data
-      CreateDocMacro.ts     # AI tool: create Google Doc
-      ListContactsMacro.ts  # AI tool: list/search Contacts
-      CreateTaskMacro.ts    # AI tool: create a Task
-      GetConnectionStatusMacro.ts  # AI tool: check Google connection
+      index.ts              # All macro definitions (GOOGLE_MACROS) and their tools (GOOGLE_TOOLS)
     persona/
       GoogleWorkspaceAssistant/
         agent.yaml          # IAIPersona YAML configuration
@@ -234,7 +224,7 @@ GOOGLE_API_RATE_LIMIT        # Per-user rate limit (requests/sec, default: 10)
 - **Queues**: BullMQ jobs via `reactory.QueueProvider@1.0.0` with `addJob`/`addProcessor`
 - **Workflows**: `workflow-es` library with `StepBody`/`StepExecutionContext`
 - **Models**: Mongoose interface → Schema → Model pattern with `google_` collection prefix
-- **CLI**: Commands under `google:` namespace (connect, sync, status, revoke)
+- **CLI**: Commands under `google:` namespace (auth-status, list-connections, sync-gmail, sync-calendar)
 
 ## AI Capabilities
 
@@ -256,16 +246,18 @@ Specialized in managing Google Workspace operations through conversational AI. I
 
 | Tool Name | Description |
 |---|---|
-| `google_connection_status` | Check Google account connection status |
-| `google_send_email` | Compose and send email via Gmail |
-| `google_search_email` | Search Gmail messages by query |
-| `google_create_event` | Create a Google Calendar event |
-| `google_list_events` | List upcoming calendar events |
-| `google_search_drive` | Search files in Google Drive |
-| `google_read_sheet` | Read data from a Google Sheet |
-| `google_create_doc` | Create a new Google Document |
-| `google_list_contacts` | List or search Google Contacts |
-| `google_create_task` | Create a task in Google Tasks |
+| `GetConnectionStatus` | Check Google account connection status |
+| `GetAuthUrl` | Generate the OAuth consent URL for the current user |
+| `DisconnectGoogle` | Revoke the grant and delete the stored credentials (needs approval and `confirm: true`) |
+| `SendEmail` | Compose and send email via Gmail |
+| `SearchEmail` | Search Gmail messages by query |
+| `CreateCalendarEvent` | Create a Google Calendar event |
+| `ListCalendarEvents` | List upcoming calendar events |
+| `SearchDrive` | Search files in Google Drive |
+| `ReadSpreadsheet` | Read data from a Google Sheet |
+| `CreateGoogleDoc` | Create a new Google Document |
+| `ListContacts` | List or search Google Contacts |
+| `CreateTask` | Create a task in Google Tasks |
 
 All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and use `context.getService(fqn)` to access Google services.
 
@@ -280,6 +272,8 @@ All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and u
 - Module registration via `available.json` — never edit `src/modules/__index.ts` directly
 - All Google API calls go through authenticated `googleapis` client obtained from `GoogleAuthService`
 - Tokens are AES-256-GCM encrypted at rest; never stored in plaintext
+- Disconnecting (`GoogleAuthService.revokeAccess`, behind the `googleDisconnect` mutation, `POST /google/auth/disconnect` and the `DisconnectGoogle` tool) revokes the refresh token at Google (falling back to the access token), then **deletes** the `google_tokens` record, the cached access token and the user's `google_sync_states`, and deactivates push channels. It deletes the credentials even when Google rejects the revocation and reports that as `revokedAtGoogle: false`. Audit logs are kept. Push channels are not yet stopped at Google.
+- A `google_tokens` record with `revokedAt` set (left by disconnects before the record was deleted) is never used: `getToken` and `refreshAccessToken` throw `GOOGLE_NOT_CONNECTED`. Reconnecting clears `revokedAt` with an explicit `$unset`; Mongoose drops a `revokedAt: undefined` from an update.
 - Push notifications use Google Pub/Sub → webhook endpoint → queue processing
 - Batch operations and sync use the Reactory queue system (BullMQ)
 - All public operations produce audit log entries

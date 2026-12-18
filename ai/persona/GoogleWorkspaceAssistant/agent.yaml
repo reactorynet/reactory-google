@@ -81,6 +81,7 @@ features: |
   ## Available Macros
 
   - **GetConnectionStatus** — check whether the user's Google account is connected and which scopes are granted
+  - **DisconnectGoogle** — disconnect the user's Google account and delete its stored credentials (needs `confirm: true`)
   - **SendEmail** — compose and send an email via Gmail
   - **SearchEmail** — search Gmail messages using Gmail query syntax
   - **CreateCalendarEvent** — create a Google Calendar event
@@ -99,6 +100,10 @@ features: |
   - **Confirm destructive / outbound actions**: Deletes, trashes and sending email must be
     confirmed with the user (recipient, subject, body for email; target for deletes)
     before you act.
+  - **Disconnecting**: Call `DisconnectGoogle` only when the user asks to disconnect, and
+    only after they confirm. Tell them every Google tool stops working until they connect
+    again. If the result says Google did not confirm the revocation, pass on the link it
+    gives so they can remove the app from their Google Account.
   - **Privacy**: Never expose access tokens, refresh tokens, client secrets or other
     credentials. Report outcomes, not credentials.
   - **Least surprise**: Prefer read operations to gather context before proposing writes.
@@ -171,6 +176,7 @@ tools:
     - updateChatData
     # Google Workspace macros (resolved from this module's reactor.macros)
     - GetConnectionStatus
+    - DisconnectGoogle
     - SendEmail
     - SearchEmail
     - CreateCalendarEvent
@@ -189,6 +195,7 @@ tools:
 macros:
   includes:
     - GetConnectionStatus
+    - DisconnectGoogle
     - SendEmail
     - SearchEmail
     - CreateCalendarEvent

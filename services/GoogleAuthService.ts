@@ -5,9 +5,11 @@ import { OAuth2Client } from 'google-auth-library';
 import crypto from 'crypto';
 import { GoogleToken } from '../models/GoogleToken';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
+import { GoogleSyncState } from '../models/GoogleSyncState';
 import {
   GoogleConnectionStatus,
   IGoogleConnection,
+  IGoogleDisconnectResult,
 } from '../types/google.types';
 import {
   encryptToken,
@@ -169,17 +171,22 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     const tokenRecord = await GoogleToken.findOneAndUpdate(
       { userId },
       {
-        userId,
-        accessTokenEncrypted,
-        refreshTokenEncrypted,
-        accessTokenExpiry: expiry,
-        grantedScopes: tokens.scope ? tokens.scope.split(' ') : stateData.scopes,
-        googleEmail,
-        googleUserId,
-        encryptionSalt: salt,
-        connectedAt: new Date(),
-        lastRefreshedAt: new Date(),
-        revokedAt: undefined,
+        $set: {
+          userId,
+          accessTokenEncrypted,
+          refreshTokenEncrypted,
+          accessTokenExpiry: expiry,
+          grantedScopes: tokens.scope ? tokens.scope.split(' ') : stateData.scopes,
+          googleEmail,
+          googleUserId,
+          encryptionSalt: salt,
+          connectedAt: new Date(),
+          lastRefreshedAt: new Date(),
+        },
+        // Clear a revocation left by an older disconnect, which kept the record.
+        // It has to be an explicit $unset: Mongoose drops `revokedAt: undefined`
+        // from an update, so the record stayed REVOKED after reconnecting.
+        $unset: { revokedAt: 1 },
       },
       { upsert: true, new: true }
     );
@@ -199,6 +206,9 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     const tokenRecord = await GoogleToken.findOne({ userId });
     if (!tokenRecord) {
       throw new Error(`No Google token found for user ${userId}`);
+    }
+    if (tokenRecord.revokedAt) {
+      throw this.revokedError(userId);
     }
 
     const key = this.encryptionKey;
@@ -266,7 +276,15 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
 
     const tokenRecord = await GoogleToken.findOne({ userId });
     if (!tokenRecord) {
-      throw new Error(`Google account not connected for user ${userId}`);
+      throw Object.assign(new Error(`Google account not connected for user ${userId}`), {
+        code: 'GOOGLE_NOT_CONNECTED',
+      });
+    }
+    // A record with revokedAt was left by an older disconnect that kept the
+    // encrypted tokens. Never use them: the refresh token may still be live at
+    // Google if that disconnect could not revoke it.
+    if (tokenRecord.revokedAt) {
+      throw this.revokedError(userId);
     }
 
     const key = this.encryptionKey;
@@ -373,37 +391,88 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     };
   }
 
+  private revokedError(userId: string): Error {
+    return Object.assign(
+      new Error(`Google access was revoked for user ${userId}; reconnect the Google account to continue`),
+      { code: 'GOOGLE_NOT_CONNECTED' },
+    );
+  }
+
   /**
-   * Revoke Google access, remove token from DB and cache.
+   * Revoke the user's grant at Google. Tries the refresh token first: it
+   * outlives the access token, and revoking it ends the whole grant. Falls back
+   * to the access token, which only works while that token is unexpired.
+   * Returns whether Google accepted either revocation; never throws.
    */
-  async revokeAccess(userId: string): Promise<void> {
-    const tokenRecord = await GoogleToken.findOne({ userId });
-
-    if (tokenRecord) {
-      try {
-        const key = this.encryptionKey;
-        const accessToken = decryptToken(
-          tokenRecord.accessTokenEncrypted,
-          key,
-          tokenRecord.encryptionSalt
-        );
-        const revokeClient = new OAuth2Client();
-        await revokeClient.revokeToken(accessToken);
-      } catch (err) {
-        logger.warn('Failed to revoke token at Google:', err);
-      }
-
-      tokenRecord.revokedAt = new Date();
-      await tokenRecord.save();
+  private async revokeGrantAtGoogle(tokenRecord: any): Promise<boolean> {
+    let key: string;
+    try {
+      key = this.encryptionKey;
+    } catch (err) {
+      logger.warn('Cannot revoke Google grant: token encryption key is not set', err);
+      return false;
     }
 
-    // Clear Redis cache
+    const candidates: Array<[string, string]> = [
+      ['refresh', tokenRecord.refreshTokenEncrypted],
+      ['access', tokenRecord.accessTokenEncrypted],
+    ];
+
+    for (const [kind, encrypted] of candidates) {
+      if (!encrypted) continue;
+      try {
+        const token = decryptToken(encrypted, key, tokenRecord.encryptionSalt);
+        await new OAuth2Client().revokeToken(token);
+        return true;
+      } catch (err) {
+        logger.warn(`Google rejected revoking the ${kind} token:`, err);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Disconnect the user's Google account.
+   *
+   * Revokes the grant at Google, then deletes the stored credentials whether or
+   * not Google accepted the revocation, so this server can no longer act for
+   * the user. Also clears the cached access token, the sync cursors (they
+   * belong to the Google account being disconnected) and deactivates push
+   * channels. Audit logs are kept. Safe to call when nothing is connected.
+   */
+  async revokeAccess(userId: string): Promise<IGoogleDisconnectResult> {
+    const tokenRecord = await GoogleToken.findOne({ userId });
+    const googleEmail = tokenRecord?.googleEmail || undefined;
+
+    const revokedAtGoogle = tokenRecord
+      ? await this.revokeGrantAtGoogle(tokenRecord)
+      : false;
+
+    const deleted: any = await GoogleToken.deleteMany({ userId });
+    const removed = Boolean(tokenRecord) || (deleted?.deletedCount ?? 0) > 0;
+
+    // Cleared after the delete, so a request that read the record just before
+    // it went cannot leave a token behind for longer than this call.
     await this.redisService.del(this.tokenCacheKey(userId)).catch(() => {});
 
-    // Deactivate webhook channels
-    await GoogleWebhookChannel.updateMany({ userId }, { active: false });
+    // The credentials are gone at this point; a failure below must not make
+    // the caller think the disconnect failed.
+    const bestEffort = async (what: string, work: () => Promise<unknown>) => {
+      try {
+        await work();
+      } catch (err) {
+        logger.warn(`Google disconnect for ${userId}: could not ${what}`, err);
+      }
+    };
+    await bestEffort('delete sync state', () => GoogleSyncState.deleteMany({ userId }) as any);
+    await bestEffort('deactivate push channels', () =>
+      GoogleWebhookChannel.updateMany({ userId }, { active: false }) as any,
+    );
+    await bestEffort('write the audit entry', () =>
+      this.auditService?.logAuthEvent(userId, 'revoke', { googleEmail, removed, revokedAtGoogle }),
+    );
 
-    await this.auditService?.logAuthEvent(userId, 'revoke', {});
+    return { userId, removed, revokedAtGoogle, googleEmail };
   }
 
   /**

@@ -1,14 +1,15 @@
 import { GOOGLE_MACROS, GOOGLE_TOOLS } from '../ai/macros';
 
 describe('reactory-google AI Macros', () => {
-  it('exports all 11 macros conforming to the reactor macro contract', () => {
-    expect(GOOGLE_MACROS).toHaveLength(11);
+  it('exports all 12 macros conforming to the reactor macro contract', () => {
+    expect(GOOGLE_MACROS).toHaveLength(12);
 
     const macroNames = GOOGLE_MACROS.map((m) => m.name);
     expect(macroNames).toEqual(
       expect.arrayContaining([
         'GetConnectionStatus',
         'GetAuthUrl',
+        'DisconnectGoogle',
         'SendEmail',
         'SearchEmail',
         'CreateCalendarEvent',
@@ -40,7 +41,7 @@ describe('reactory-google AI Macros', () => {
   });
 
   it('flattens exactly one tool per macro into GOOGLE_TOOLS', () => {
-    expect(GOOGLE_TOOLS).toHaveLength(11);
+    expect(GOOGLE_TOOLS).toHaveLength(12);
     expect(GOOGLE_TOOLS.map((t) => t.function.name)).toEqual(
       GOOGLE_MACROS.map((m) => m.name),
     );
@@ -64,6 +65,12 @@ describe('reactory-google AI Macros', () => {
       mockAuthService = {
         getConnectionStatus: jest.fn().mockResolvedValue({ status: 'connected' }),
         getAuthorizationUrl: jest.fn().mockResolvedValue('https://accounts.google.com/o/oauth2/v2/auth?state=abc'),
+        revokeAccess: jest.fn().mockResolvedValue({
+          userId: 'user123',
+          removed: true,
+          revokedAtGoogle: true,
+          googleEmail: 'user@example.com',
+        }),
       };
       mockGmailService = {
         sendMessage: jest.fn().mockResolvedValue({ id: 'msg123' }),
@@ -126,6 +133,60 @@ describe('reactory-google AI Macros', () => {
       const result = await find('GetAuthUrl').component({}, anonState);
       expect(result.success).toBe(false);
       expect(mockAuthService.getAuthorizationUrl).not.toHaveBeenCalled();
+    });
+
+    it('DisconnectGoogle needs approval: it is not safe for auto-execution', () => {
+      const tool = (find('DisconnectGoogle').tools as any[])[0];
+      expect(tool.safeForAutoExecution).toBe(false);
+      expect(tool.function.parameters.required).toEqual(['confirm']);
+    });
+
+    it('DisconnectGoogle does nothing unless confirm is true', async () => {
+      for (const params of [{}, { confirm: false }, { confirm: 'true' }]) {
+        const result = await find('DisconnectGoogle').component(params, state);
+        expect(result.success).toBe(false);
+        expect(result.error).toBe('Disconnect not confirmed');
+      }
+      expect(mockAuthService.revokeAccess).not.toHaveBeenCalled();
+    });
+
+    it('DisconnectGoogle revokes access for the current user', async () => {
+      const result = await find('DisconnectGoogle').component({ confirm: true }, state);
+      expect(mockAuthService.revokeAccess).toHaveBeenCalledWith('user123');
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual(expect.objectContaining({ removed: true, revokedAtGoogle: true }));
+      expect(result.message).toMatch(/revoked at Google/);
+    });
+
+    it('DisconnectGoogle points the user to their Google Account when Google did not confirm', async () => {
+      mockAuthService.revokeAccess.mockResolvedValue({
+        userId: 'user123',
+        removed: true,
+        revokedAtGoogle: false,
+      });
+      const result = await find('DisconnectGoogle').component({ confirm: true }, state);
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('https://myaccount.google.com/permissions');
+    });
+
+    it('DisconnectGoogle reports when nothing was connected', async () => {
+      mockAuthService.revokeAccess.mockResolvedValue({
+        userId: 'user123',
+        removed: false,
+        revokedAtGoogle: false,
+      });
+      const result = await find('DisconnectGoogle').component({ confirm: true }, state);
+      expect(result.success).toBe(true);
+      expect(result.message).toMatch(/nothing to remove/);
+    });
+
+    it('DisconnectGoogle refuses without an authenticated user', async () => {
+      const anonState: any = {
+        context: { user: undefined, getService: jest.fn(() => mockAuthService) },
+      };
+      const result = await find('DisconnectGoogle').component({ confirm: true }, anonState);
+      expect(result.success).toBe(false);
+      expect(mockAuthService.revokeAccess).not.toHaveBeenCalled();
     });
 
     it('SendEmail invokes gmailService.sendMessage', async () => {
