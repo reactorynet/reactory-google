@@ -1,6 +1,6 @@
 import Reactory from '@reactorynet/reactory-core';
 import { service } from '@reactory/server-core/application/decorators/service';
-import { IGoogleConnection } from '../types/google.types';
+import { IGoogleConnection, IGoogleDisconnectResult } from '../types/google.types';
 
 /**
  * GoogleService — Orchestrator service that provides access to all Google sub-services.
@@ -79,7 +79,7 @@ class GoogleService implements Reactory.Service.IReactoryService {
     return this.getAuthService().getConnectionStatus(uid);
   }
 
-  async disconnectAccount(userId?: string): Promise<void> {
+  async disconnectAccount(userId?: string): Promise<IGoogleDisconnectResult> {
     const uid = userId || String(this.context.user?._id);
     return this.getAuthService().revokeAccess(uid);
   }

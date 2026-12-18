@@ -76,4 +76,19 @@ export interface IGoogleConnection {
   expiresAt?: Date;
 }
 
+/** Outcome of GoogleAuthService.revokeAccess (disconnecting a Google account). */
+export interface IGoogleDisconnectResult {
+  userId: string;
+  /** A stored connection existed and its credentials were deleted. */
+  removed: boolean;
+  /**
+   * Google accepted the revocation of the grant. When false and `removed` is
+   * true, this server can no longer use the account, but the grant may still be
+   * listed in the user's Google Account until they remove it there.
+   */
+  revokedAtGoogle: boolean;
+  /** The Google account that was connected, when known. */
+  googleEmail?: string;
+}
+
 export type GoogleCacheKeyPrefix = 'google';

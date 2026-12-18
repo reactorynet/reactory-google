@@ -160,6 +160,86 @@ const GetAuthUrlMacro: MacroComponentDefinition<typeof GetAuthUrl> = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// DisconnectGoogle
+//
+// Ends the current user's Google Workspace connection: GoogleAuthService
+// revokes the grant at Google and deletes the stored credentials, the cached
+// token and the sync cursors. Not safe for auto-execution, so approval modes
+// ask the user first; `confirm: true` is required as well, so a bare call does
+// nothing.
+// ─────────────────────────────────────────────────────────────────────────────
+const GOOGLE_ACCOUNT_CONNECTIONS_URL = 'https://myaccount.google.com/permissions';
+
+const DisconnectGoogle = async (params: any, state: ChatState) => {
+  const { context } = state;
+  const authService = context?.getService('google.GoogleAuthService@1.0.0') as any;
+  if (!authService) return fail('DisconnectGoogle', params, 'Google Auth Service not available');
+
+  const userId = String(context.user?._id);
+  if (!userId || userId === 'undefined') {
+    return fail('DisconnectGoogle', params, 'No authenticated user in context');
+  }
+
+  if (params?.confirm !== true) {
+    return fail(
+      'DisconnectGoogle',
+      params,
+      'Disconnect not confirmed',
+      'Ask the user to confirm that they want to disconnect their Google account, then call DisconnectGoogle again with confirm: true.',
+    );
+  }
+
+  try {
+    const result = await authService.revokeAccess(userId);
+    if (!result?.removed) {
+      return ok('DisconnectGoogle', params, result, 'No Google account was connected, so there was nothing to remove.');
+    }
+    const message = result.revokedAtGoogle
+      ? 'Google account disconnected: access was revoked at Google and the stored credentials were deleted.'
+      : `Google account disconnected: the stored credentials were deleted, but Google did not confirm the revocation. The user can remove the app from their Google Account at ${GOOGLE_ACCOUNT_CONNECTIONS_URL}.`;
+    return ok('DisconnectGoogle', params, result, message);
+  } catch (error) {
+    return fail('DisconnectGoogle', params, error instanceof Error ? error.message : 'Unknown error');
+  }
+};
+
+const DisconnectGoogleMacro: MacroComponentDefinition<typeof DisconnectGoogle> = {
+  nameSpace: GOOGLE_NS,
+  name: 'DisconnectGoogle',
+  version: GOOGLE_VERSION,
+  component: DisconnectGoogle,
+  description: "Disconnect the current user's Google Workspace account and delete its stored credentials",
+  alias: 'DisconnectGoogle',
+  runat: 'server',
+  icon: 'link_off',
+  roles: ROLE_SET,
+  tags: ['google', 'auth', 'oauth', 'disconnect', 'revoke'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'DisconnectGoogle',
+        icon: 'link_off',
+        description:
+          "Disconnect the current user's Google Workspace account: revoke the access granted to this app at Google and delete the stored credentials. Every Google tool stops working until the user connects again. Only call it when the user has asked to disconnect, and pass confirm: true once they have confirmed. Returns { removed, revokedAtGoogle, googleEmail }.",
+        parameters: {
+          type: 'object',
+          properties: {
+            confirm: {
+              type: 'boolean',
+              description: 'Must be true. Set it only after the user has confirmed they want to disconnect.',
+            },
+          },
+          required: ['confirm'],
+        },
+      },
+    },
+  ],
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // SendEmail
 // ─────────────────────────────────────────────────────────────────────────────
 const SendEmail = async (params: any, state: ChatState) => {
@@ -630,6 +710,7 @@ const CreateTaskMacro: MacroComponentDefinition<typeof CreateTask> = {
 export const GOOGLE_MACROS: MacroComponentDefinition<unknown>[] = [
   GetConnectionStatusMacro,
   GetAuthUrlMacro,
+  DisconnectGoogleMacro,
   SendEmailMacro,
   SearchEmailMacro,
   CreateEventMacro,
@@ -652,6 +733,7 @@ export const GOOGLE_TOOLS: MacroToolDefinition[] = GOOGLE_MACROS.flatMap(
 export {
   GetConnectionStatusMacro,
   GetAuthUrlMacro,
+  DisconnectGoogleMacro,
   SendEmailMacro,
   SearchEmailMacro,
   CreateEventMacro,

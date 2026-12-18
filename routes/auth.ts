@@ -66,8 +66,11 @@ router.get('/callback', async (req: Request, res: Response) => {
 });
 
 /**
- * POST /api/google/auth/disconnect
- * Revoke Google access for the current user.
+ * POST /google/auth/disconnect
+ * Revoke Google access for the current user and delete the stored credentials.
+ * `revokedAtGoogle: false` means the credentials are gone here but Google did
+ * not confirm the revocation; the user can remove the grant in their Google
+ * Account.
  */
 router.post('/disconnect', async (req: Request, res: Response) => {
   try {
@@ -81,8 +84,13 @@ router.post('/disconnect', async (req: Request, res: Response) => {
       return res.status(503).json({ error: 'Google Auth Service not available' });
     }
 
-    await authService.revokeAccess(String(context.user._id));
-    return res.json({ success: true, message: 'Google account disconnected' });
+    const result = await authService.revokeAccess(String(context.user._id));
+    return res.json({
+      success: true,
+      message: 'Google account disconnected',
+      removed: Boolean(result?.removed),
+      revokedAtGoogle: Boolean(result?.revokedAtGoogle),
+    });
   } catch (err: any) {
     logger.error('Error disconnecting Google account:', err);
     return res.status(500).json({ error: err.message });
