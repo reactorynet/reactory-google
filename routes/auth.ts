@@ -1,8 +1,22 @@
 import express, { Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import logger from '@reactory/server-core/logging';
 import { buildReturnUrl } from '../utils/return-path';
 
 const router = express.Router();
+
+/**
+ * The OAuth callback is public (Google's redirect carries no session), and
+ * each call reads the OAuth state from Redis and may exchange a code with
+ * Google. A person retrying consent stays well under this limit.
+ */
+const callbackLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: 'Too many Google sign-in attempts; try again in a few minutes.',
+});
 
 /**
  * GET /google/auth/url?scopes=gmail,calendar&returnTo=/profile
@@ -49,7 +63,7 @@ router.get('/url', async (req: Request, res: Response) => {
  * GOOGLE_AUTH_FAILURE_REDIRECT URLs apply, then the application's root. Google
  * sends `error=access_denied` (and no code) when the user cancels consent.
  */
-router.get('/callback', async (req: Request, res: Response) => {
+router.get('/callback', callbackLimiter, async (req: Request, res: Response) => {
   // Default to the CLIENT application (not the API host): a bare relative path
   // would resolve against this server (e.g. http://localhost:4000/dashboard),
   // which is the API, not the UI. REACTORY_APPLICATION_URL is the browser app.

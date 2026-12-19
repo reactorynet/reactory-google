@@ -167,7 +167,9 @@ describe('auth routes', () => {
     const layer = (authRouter as any).stack.find(
       (l: any) => l.route?.path === routePath && l.route.methods[method],
     );
-    return layer.route.stack[0].handle as (req: any, res: any) => Promise<unknown>;
+    // The route's own handler comes last, after any middleware such as the limiter.
+    const handlers = layer.route.stack;
+    return handlers[handlers.length - 1].handle as (req: any, res: any) => Promise<unknown>;
   };
 
   const response = () => {
@@ -199,6 +201,11 @@ describe('auth routes', () => {
 
   afterEach(() => {
     process.env = originalEnv;
+  });
+
+  it('rate-limits the public callback', () => {
+    const callback = (authRouter as any).stack.find((l: any) => l.route?.path === '/callback').route;
+    expect(callback.stack).toHaveLength(2);
   });
 
   it('returns the user to the stored page after a successful consent', async () => {
