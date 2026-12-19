@@ -76,6 +76,15 @@ export interface IGoogleServiceAccess {
   missingScopes: string[];
 }
 
+export interface IGoogleAuthUrlOptions {
+  /**
+   * The client page the OAuth callback returns the user to, as a path on the
+   * client application (`/profile?tab=connections`). The callback adds
+   * `google=connected|error` (and `reason` for an error).
+   */
+  returnTo?: string;
+}
+
 export interface IGoogleConnectionStatusOptions {
   /**
    * Services the caller needs (same entries as getAuthorizationUrl). When any

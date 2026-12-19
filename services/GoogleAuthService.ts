@@ -9,6 +9,7 @@ import { GoogleSyncState } from '../models/GoogleSyncState';
 import {
   GoogleConnectionStatus,
   IGoogleConnection,
+  IGoogleAuthUrlOptions,
   IGoogleConnectionStatusOptions,
   IGoogleDisconnectResult,
 } from '../types/google.types';
@@ -23,6 +24,7 @@ import {
   resolveRequestedScopes,
 } from '../utils/scope-helpers';
 import { isGrantRejected } from '../utils/error-mapper';
+import { normaliseReturnPath } from '../utils/return-path';
 
 const AUTH_CACHE_TTL_SECONDS = 300; // 5 minutes
 const STATE_CACHE_TTL_SECONDS = 600; // 10 minutes
@@ -111,15 +113,29 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
    * contacts, tasks and their `_readonly` variants) or the scope URLs they
    * contain; see resolveRequestedScopes. An unknown entry throws
    * GOOGLE_UNKNOWN_SCOPE. An empty list asks for the profile scopes only.
+   *
+   * `options.returnTo` is the client page the callback sends the user back to,
+   * with `google=connected|error` added (see utils/return-path). It must be a
+   * path on the client application; anything else throws
+   * GOOGLE_INVALID_RETURN_PATH.
    */
-  async getAuthorizationUrl(userId: string, services: string[] = []): Promise<string> {
-    return this.buildAuthorizationUrl(userId, resolveRequestedScopes(services));
+  async getAuthorizationUrl(
+    userId: string,
+    services: string[] = [],
+    options: IGoogleAuthUrlOptions = {},
+  ): Promise<string> {
+    const scopes = resolveRequestedScopes(services);
+    return this.buildAuthorizationUrl(userId, scopes, normaliseReturnPath(options.returnTo));
   }
 
   /** Mint the consent URL for scope URLs that have already been resolved. */
-  private async buildAuthorizationUrl(userId: string, scopes: string[]): Promise<string> {
+  private async buildAuthorizationUrl(
+    userId: string,
+    scopes: string[],
+    returnTo?: string,
+  ): Promise<string> {
     const nonce = crypto.randomBytes(16).toString('hex');
-    const stateData = JSON.stringify({ userId, scopes, nonce });
+    const stateData = JSON.stringify({ userId, scopes, nonce, ...(returnTo ? { returnTo } : {}) });
     const stateKey = crypto.createHash('sha256').update(stateData).digest('hex').substring(0, 32);
 
     await this.redisService.set(
@@ -137,6 +153,25 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     });
 
     return url;
+  }
+
+  /**
+   * The client page a pending consent should return to, read from its OAuth
+   * state without using the state up. Undefined when the state is unknown or
+   * expired, names no page, or names one that is no longer acceptable. Never
+   * throws: the callback still has to redirect somewhere.
+   */
+  async getAuthStateReturnPath(state: string): Promise<string | undefined> {
+    if (!state) return undefined;
+    try {
+      const stateRaw = await this.redisService.get(this.stateCacheKey(state));
+      if (!stateRaw) return undefined;
+      const { returnTo } = JSON.parse(stateRaw);
+      return normaliseReturnPath(returnTo);
+    } catch (err) {
+      logger.debug('Could not read the return path from a Google OAuth state', err);
+      return undefined;
+    }
   }
 
   /**
@@ -589,11 +624,16 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
    * screen asked for the profile only. The URL is now built from scope URLs
    * directly.
    */
-  async requestAdditionalScopes(userId: string, services: string[]): Promise<string> {
+  async requestAdditionalScopes(
+    userId: string,
+    services: string[],
+    options: IGoogleAuthUrlOptions = {},
+  ): Promise<string> {
     const requestedScopes = resolveRequestedScopes(services);
+    const returnTo = normaliseReturnPath(options.returnTo);
     const existingScopes = await this.getGrantedScopes(userId);
     const combinedScopes = Array.from(new Set([...existingScopes, ...requestedScopes]));
-    return this.buildAuthorizationUrl(userId, combinedScopes);
+    return this.buildAuthorizationUrl(userId, combinedScopes, returnTo);
   }
 
   /**

@@ -46,6 +46,17 @@ type GoogleAuthUrl {
   url: String!
 }
 
+# The outcome of googleDisconnectAccount.
+type GoogleDisconnectResult {
+  # A stored connection existed and its credentials were deleted.
+  removed: Boolean!
+  # Google accepted the revocation. When false the credentials are still gone here,
+  # but the grant may stay listed at https://myaccount.google.com/permissions.
+  revokedAtGoogle: Boolean!
+  # The Google account that was connected, when known.
+  googleEmail: String
+}
+
 # Queries
 extend type Query {
   # services: service keys the caller needs; any missing scope makes the status PARTIAL_ACCESS.
@@ -53,12 +64,16 @@ extend type Query {
   googleConnectionStatus(services: [String!], verify: Boolean): GoogleConnection
   # scopes: service keys (gmail, calendar, drive, docs, sheets, contacts, tasks, their
   # _readonly variants) or the scope URLs they contain. Unknown entries are an error.
-  googleAuthUrl(scopes: [String!]): GoogleAuthUrl
+  # returnTo: a path on the client application (for example /profile) that the callback
+  # sends the user back to, with google=connected|error added. Anything else is an error.
+  googleAuthUrl(scopes: [String!], returnTo: String): GoogleAuthUrl
 }
 
 # Mutations
 extend type Mutation {
-  googleDisconnect: Boolean
-  # scopes: as for googleAuthUrl; the URL also keeps the scopes already granted.
-  googleRequestScopes(scopes: [String!]!): GoogleAuthUrl
+  googleDisconnect: Boolean @deprecated(reason: "Use googleDisconnectAccount, which says what was removed.")
+  # Revoke the grant at Google and delete the stored credentials.
+  googleDisconnectAccount: GoogleDisconnectResult!
+  # scopes and returnTo: as for googleAuthUrl; the URL also keeps the scopes already granted.
+  googleRequestScopes(scopes: [String!]!, returnTo: String): GoogleAuthUrl
 }
