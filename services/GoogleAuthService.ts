@@ -539,6 +539,70 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   }
 
   /**
+   * Stop the user's active, unexpired push channels at Google: the Gmail
+   * mailbox watch (one users.stop ends it) and each Calendar channel
+   * (channels.stop). Called before the grant is revoked, because stopping
+   * needs working credentials; without it Google keeps sending notifications
+   * until each channel expires. A channel Google no longer knows (404) counts
+   * as stopped. Never throws; returns how many were stopped and how many were
+   * not.
+   */
+  private async stopPushChannelsAtGoogle(userId: string): Promise<{ stopped: number; notStopped: number }> {
+    const result = { stopped: 0, notStopped: 0 };
+
+    let channels: any[];
+    try {
+      const found: any = await GoogleWebhookChannel.find({ userId, active: true });
+      const now = Date.now();
+      channels = (Array.isArray(found) ? found : []).filter(
+        (channel: any) => !(channel?.expiration && new Date(channel.expiration).getTime() <= now),
+      );
+    } catch (err) {
+      logger.warn(`Google disconnect for ${userId}: could not read push channels`, err);
+      return result;
+    }
+    if (channels.length === 0) return result;
+
+    let gmail: any;
+    let calendar: any;
+    try {
+      const auth = await this.getAuthorizedClient(userId);
+      const { google } = await import('googleapis');
+      gmail = google.gmail({ version: 'v1', auth });
+      calendar = google.calendar({ version: 'v3', auth });
+    } catch (err) {
+      logger.warn(`Google disconnect for ${userId}: cannot stop push channels without usable credentials`, err);
+      result.notStopped = channels.length;
+      return result;
+    }
+
+    const stop = async (count: number, what: string, work: () => Promise<unknown>) => {
+      try {
+        await work();
+        result.stopped += count;
+      } catch (err: any) {
+        if (Number(err?.response?.status ?? err?.code) === 404) {
+          result.stopped += count;
+        } else {
+          result.notStopped += count;
+          logger.warn(`Google disconnect for ${userId}: could not stop ${what}`, err);
+        }
+      }
+    };
+
+    const gmailChannels = channels.filter((channel) => channel.service === 'gmail');
+    if (gmailChannels.length > 0) {
+      await stop(gmailChannels.length, 'the Gmail mailbox watch', () => gmail.users.stop({ userId: 'me' }));
+    }
+    for (const channel of channels.filter((c) => c.service === 'calendar')) {
+      await stop(1, `Calendar channel ${channel.channelId}`, () =>
+        calendar.channels.stop({ requestBody: { id: channel.channelId, resourceId: channel.resourceId } }),
+      );
+    }
+    return result;
+  }
+
+  /**
    * Revoke the user's grant at Google. Tries the refresh token first: it
    * outlives the access token, and revoking it ends the whole grant. Falls back
    * to the access token, which only works while that token is unexpired.
@@ -574,15 +638,21 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   /**
    * Disconnect the user's Google account.
    *
-   * Revokes the grant at Google, then deletes the stored credentials whether or
-   * not Google accepted the revocation, so this server can no longer act for
-   * the user. Also clears the cached access token, the sync cursors (they
-   * belong to the Google account being disconnected) and deactivates push
-   * channels. Audit logs are kept. Safe to call when nothing is connected.
+   * Stops the user's push channels at Google first, while the credentials
+   * still work, then revokes the grant at Google and deletes the stored
+   * credentials whether or not Google accepted the revocation, so this server
+   * can no longer act for the user. Also clears the cached access token, the
+   * sync cursors (they belong to the Google account being disconnected) and
+   * deactivates the channel records. Audit logs are kept. Safe to call when
+   * nothing is connected.
    */
   async revokeAccess(userId: string): Promise<IGoogleDisconnectResult> {
     const tokenRecord = await GoogleToken.findOne({ userId });
     const googleEmail = tokenRecord?.googleEmail || undefined;
+
+    const pushChannels = tokenRecord
+      ? await this.stopPushChannelsAtGoogle(userId)
+      : { stopped: 0, notStopped: 0 };
 
     const revokedAtGoogle = tokenRecord
       ? await this.revokeGrantAtGoogle(tokenRecord)
@@ -609,7 +679,7 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
       GoogleWebhookChannel.updateMany({ userId }, { active: false }) as any,
     );
     await bestEffort('write the audit entry', () =>
-      this.auditService?.logAuthEvent(userId, 'revoke', { googleEmail, removed, revokedAtGoogle }),
+      this.auditService?.logAuthEvent(userId, 'revoke', { googleEmail, removed, revokedAtGoogle, pushChannels }),
     );
 
     return { userId, removed, revokedAtGoogle, googleEmail };
