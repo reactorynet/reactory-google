@@ -46,6 +46,12 @@ export const GOOGLE_SCOPES: Record<string, string[]> = {
   sheets_readonly: [
     'https://www.googleapis.com/auth/spreadsheets.readonly',
   ],
+  slides: [
+    'https://www.googleapis.com/auth/presentations',
+  ],
+  slides_readonly: [
+    'https://www.googleapis.com/auth/presentations.readonly',
+  ],
   contacts: [
     'https://www.googleapis.com/auth/contacts',
   ],
@@ -80,6 +86,7 @@ export const GOOGLE_CONNECTABLE_SERVICES: string[] = [
   'drive',
   'docs',
   'sheets',
+  'slides',
   'contacts',
   'tasks',
 ];

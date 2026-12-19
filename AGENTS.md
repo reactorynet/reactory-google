@@ -15,7 +15,7 @@ A comprehensive Google Workspace integration module for the Reactory platform. P
 ## Role in the Reactory Ecosystem
 
 This module is a **server-side integration layer** within `reactory-express-server`. It is one of many modules under `src/modules/` and follows the standard `Reactory.Server.IReactoryModule` contract. It:
-- Registers 10 services consumed by GraphQL resolvers, forms, workflows, and queues
+- Registers 11 services consumed by GraphQL resolvers, forms, workflows, and queues
 - Exposes Google Workspace operations via GraphQL and REST APIs
 - Provides Reactory Form definitions for client-side UIs (PWA and Native)
 - Integrates with shared platform services (`core.RedisService@1.0.0`, `core.ReactoryFileService@1.0.0`, `core.ReactoryAuditService@1.0.0`, `core.UserService@1.0.0`, `reactory.QueueProvider@1.0.0`)
@@ -42,6 +42,7 @@ reactory-google/
     drive.types.ts          # Drive file, permission, revision types
     docs.types.ts           # Google Docs document, batch update types
     sheets.types.ts         # Sheets spreadsheet, grid, named range types
+    slides.types.ts         # Slides presentation, outline, layout types
     contacts.types.ts       # People API contact, group types
     tasks.types.ts          # Task list, task types
   services/
@@ -53,6 +54,7 @@ reactory-google/
     DriveService.ts         # Drive API v3 — files, folders, permissions, shared drives
     DocsService.ts          # Docs API v1 — document read/write, batch updates
     SheetsService.ts        # Sheets API v4 — cell read/write, batch updates, named ranges
+    SlidesService.ts        # Slides API v1 — read outlines, create, add/delete slides, replace text
     ContactsService.ts      # People API v1 — contacts, contact groups, directory
     TasksService.ts         # Tasks API v1 — task lists, tasks
     GoogleAuditService.ts   # Google-specific audit wrapper
@@ -72,6 +74,7 @@ reactory-google/
       drive.graphql         # Drive file, folder, permission types
       docs.graphql          # Docs document types
       sheets.graphql        # Sheets spreadsheet types
+      Slides.graphql        # Slides presentation, slide and layout types
       contacts.graphql      # Contact, contact group types
       tasks.graphql         # Task list, task types
     resolvers/
@@ -82,6 +85,7 @@ reactory-google/
       DriveResolver.ts      # Drive queries and mutations
       DocsResolver.ts       # Docs queries and mutations
       SheetsResolver.ts     # Sheets queries and mutations
+      SlidesResolver.ts     # Slides queries and mutations
       ContactsResolver.ts   # Contacts queries and mutations
       TasksResolver.ts      # Tasks queries and mutations
   forms/
@@ -149,6 +153,7 @@ reactory-google/
 | `google.DriveService@1.0.0` | DriveService | Drive files, folders, permissions, shared drives |
 | `google.DocsService@1.0.0` | DocsService | Google Docs read/write, batch updates |
 | `google.SheetsService@1.0.0` | SheetsService | Sheets cell read/write, batch operations |
+| `google.SlidesService@1.0.0` | SlidesService | Slides outlines, create, add/delete slides, replace text |
 | `google.ContactsService@1.0.0` | ContactsService | People API contacts and contact groups |
 | `google.TasksService@1.0.0` | TasksService | Task lists and tasks |
 | `google.GoogleAuditService@1.0.0` | GoogleAuditService | Google-specific audit logging |
@@ -173,6 +178,7 @@ All services use `serviceType: 'data'` and the `@service` decorator with depende
 | Drive | Drive API v3 | Files, Folders, Permissions, Shared Drives, Revisions |
 | Docs | Docs API v1 | Document read/write, Batch updates, Structural edits |
 | Sheets | Sheets API v4 | Cell read/write, Batch updates, Named ranges, Charts |
+| Slides | Slides API v1 | Presentation outlines, Create, Add/delete slides, Replace text, Batch updates |
 | Contacts | People API v1 | Contacts, Contact Groups, Directory, Other Contacts |
 | Tasks | Tasks API v1 | Task Lists, Tasks, Status, Due Dates |
 
@@ -256,6 +262,11 @@ Specialized in managing Google Workspace operations through conversational AI. I
 | `SearchDrive` | Search files in Google Drive |
 | `ReadSpreadsheet` | Read data from a Google Sheet |
 | `CreateGoogleDoc` | Create a new Google Document |
+| `ReadPresentation` | Read a presentation's slides: title, text, speaker notes and slide ids (auto-executes) |
+| `CreatePresentation` | Create a new Google Slides presentation, optionally in a Drive folder |
+| `AddSlide` | Add a slide with a predefined layout and fill its title, body and speaker notes |
+| `ReplacePresentationText` | Replace text across a presentation or on chosen slides; returns `occurrencesChanged` |
+| `DeleteSlide` | Delete one slide (refuses ids that are not slides) |
 | `ListContacts` | List or search Google Contacts |
 | `CreateTask` | Create a task in Google Tasks |
 
@@ -276,9 +287,10 @@ All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and u
 - A `google_tokens` record with `revokedAt` set (left by disconnects before the record was deleted) is never used: `getToken` and `refreshAccessToken` throw `GOOGLE_NOT_CONNECTED`. Reconnecting clears `revokedAt` with an explicit `$unset`; Mongoose drops a `revokedAt: undefined` from an update.
 - Connection status (`getConnectionStatus(userId, { services?, verify? })`, the `googleConnectionStatus(services, verify)` query, `GET /google/auth/status?services=&verify=`): `CONNECTED` means stored and usable, even when the one-hour access token has lapsed (the next call refreshes it). `TOKEN_EXPIRED` means Google rejected the refresh token, and `REVOKED` is a record left by an older disconnect; both set `needsReconnect` and `reconnectReason`. `PARTIAL_ACCESS` means the scopes the requested `services` need are not all granted (`missingScopes`). Every status lists per-service coverage in `services`. `verify` refreshes a due access token first, so a grant removed at Google shows up; without it the status reads only the database.
 - When Google answers a refresh with `invalid_grant`, `refreshAccessToken` sets `refreshFailedAt` and `refreshFailureReason` on the record (only if it still holds the rejected refresh token), clears the cached token and throws `GOOGLE_RECONNECT_REQUIRED`. Later calls fail fast with that code without calling Google, until a new consent `$unset`s both fields. Network and client-configuration errors mark nothing.
-- Scope requests (`googleAuthUrl`, `googleRequestScopes`, `GetAuthUrl`, `GET /google/auth/url`) take service keys from `GOOGLE_SCOPES` (gmail, calendar, drive, docs, sheets, contacts, tasks and their `_readonly` variants, case-insensitive) or the scope URLs they contain, and always add the profile scopes. Anything else throws `GOOGLE_UNKNOWN_SCOPE` (HTTP 400 on REST). `requestAdditionalScopes` keeps the scopes already granted.
+- Scope requests (`googleAuthUrl`, `googleRequestScopes`, `GetAuthUrl`, `GET /google/auth/url`) take service keys from `GOOGLE_SCOPES` (gmail, calendar, drive, docs, sheets, slides, contacts, tasks and their `_readonly` variants, case-insensitive) or the scope URLs they contain, and always add the profile scopes. Anything else throws `GOOGLE_UNKNOWN_SCOPE` (HTTP 400 on REST). `requestAdditionalScopes` keeps the scopes already granted.
 - Consent return pages: `googleAuthUrl(scopes, returnTo)`, `googleRequestScopes(scopes, returnTo)` and `GET /google/auth/url?returnTo=` take the client page the callback should return to. It is stored in the OAuth state (never read from the callback URL) and must be a path on the client application (`utils/return-path.ts` refuses schemes, `//host`, backslashes and control characters with `GOOGLE_INVALID_RETURN_PATH`, HTTP 400 on REST). The callback reads it before using the state and redirects to `REACTORY_APPLICATION_URL` + that path with `google=connected`, or `google=error&reason=...` (including `access_denied` when the user cancels). Without a return page the `GOOGLE_AUTH_SUCCESS_REDIRECT` / `GOOGLE_AUTH_FAILURE_REDIRECT` URLs apply as before.
 - The interactive connection screen is the PWA client component `google.GoogleConnectionPanel@1.0.0`, shown in the profile's Connected Accounts section (`/profile?section=connections`). It verifies the status, connects or reconnects with the services the user ticks (returning to the same section), and disconnects through `googleDisconnectAccount`. `GoogleAccountConnectionForm` here is a read-only summary.
+- Slides (`SlidesService`, the `googlePresentation` query, `googlePresentationCreate` / `googleSlideAdd` / `googlePresentationReplaceText` / `googleSlideDelete`, and the Slides AI tools) need the `slides` service (`presentations` scope); reading also works with `slides_readonly`. A presentation is returned as an outline: each slide's `slideId`, `index`, title-placeholder text, other text (one entry per shape and per table row), speaker notes and `skipped`. Creating with a `folderId` goes through Drive (the Slides API cannot place a file in a folder), so it needs Drive access too. `addSlide` creates the slide from a predefined layout, then reads it back and fills the placeholders it actually has (title: TITLE or CENTERED_TITLE; body: BODY, else SUBTITLE; notes: the speaker-notes shape), because placeholders depend on the theme; text with no place is reported in `unplaced`, and a failure after the slide exists names its `slideId`. `deleteSlide` refuses an id that is not one of the presentation's slides. Error codes: `GOOGLE_SLIDES_UNKNOWN_LAYOUT`, `GOOGLE_SLIDES_INVALID_INDEX`, `GOOGLE_SLIDES_EMPTY_FIND`, `GOOGLE_SLIDES_NOT_A_SLIDE`.
 - The AI tools return `code` and, for authorisation errors (`GOOGLE_NOT_CONNECTED`, `GOOGLE_RECONNECT_REQUIRED`, Google's 401 and insufficient-scopes 403), `instructions` that send the agent to `GetAuthUrl`. `GetConnectionStatus` always verifies.
 - Push notifications use Google Pub/Sub → webhook endpoint → queue processing
 - Batch operations and sync use the Reactory queue system (BullMQ)

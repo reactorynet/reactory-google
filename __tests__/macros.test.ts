@@ -1,8 +1,8 @@
 import { GOOGLE_MACROS, GOOGLE_TOOLS } from '../ai/macros';
 
 describe('reactory-google AI Macros', () => {
-  it('exports all 12 macros conforming to the reactor macro contract', () => {
-    expect(GOOGLE_MACROS).toHaveLength(12);
+  it('exports all 17 macros conforming to the reactor macro contract', () => {
+    expect(GOOGLE_MACROS).toHaveLength(17);
 
     const macroNames = GOOGLE_MACROS.map((m) => m.name);
     expect(macroNames).toEqual(
@@ -17,6 +17,11 @@ describe('reactory-google AI Macros', () => {
         'SearchDrive',
         'ReadSpreadsheet',
         'CreateGoogleDoc',
+        'ReadPresentation',
+        'CreatePresentation',
+        'AddSlide',
+        'ReplacePresentationText',
+        'DeleteSlide',
         'ListContacts',
         'CreateTask',
       ]),
@@ -41,7 +46,7 @@ describe('reactory-google AI Macros', () => {
   });
 
   it('flattens exactly one tool per macro into GOOGLE_TOOLS', () => {
-    expect(GOOGLE_TOOLS).toHaveLength(12);
+    expect(GOOGLE_TOOLS).toHaveLength(17);
     expect(GOOGLE_TOOLS.map((t) => t.function.name)).toEqual(
       GOOGLE_MACROS.map((m) => m.name),
     );

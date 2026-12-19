@@ -71,7 +71,7 @@ describe('scope helpers', () => {
   });
 
   it('rejects unknown entries, naming them', () => {
-    for (const entry of ['slides', 'constructor', '__proto__', 'https://example.com/scope']) {
+    for (const entry of ['photos', 'constructor', '__proto__', 'https://example.com/scope']) {
       expect(() => resolveRequestedScopes(['gmail', entry])).toThrow(
         expect.objectContaining({ code: 'GOOGLE_UNKNOWN_SCOPE', message: expect.stringContaining(entry) }),
       );
@@ -85,7 +85,7 @@ describe('scope helpers', () => {
   it('reports per-service coverage of the granted scopes', () => {
     const access = getServiceAccess([SCOPE('documents'), SCOPE('gmail.send')]);
     expect(access.map((a) => a.service)).toEqual([
-      'gmail', 'calendar', 'drive', 'docs', 'sheets', 'contacts', 'tasks',
+      'gmail', 'calendar', 'drive', 'docs', 'sheets', 'slides', 'contacts', 'tasks',
     ]);
     expect(access.find((a) => a.service === 'docs')).toEqual({ service: 'docs', granted: true, missingScopes: [] });
     const gmail = access.find((a) => a.service === 'gmail')!;
@@ -162,7 +162,7 @@ describe('GoogleAuthService status and scopes', () => {
     });
 
     it('refuses an unknown service before storing any OAuth state', async () => {
-      await expect(service().getAuthorizationUrl(USER_ID, ['slides'])).rejects.toMatchObject({
+      await expect(service().getAuthorizationUrl(USER_ID, ['photos'])).rejects.toMatchObject({
         code: 'GOOGLE_UNKNOWN_SCOPE',
       });
       expect(redis.set).not.toHaveBeenCalled();
@@ -293,7 +293,7 @@ describe('GoogleAuthService status and scopes', () => {
 
     it('rejects an unknown service name', async () => {
       (GoogleToken.findOne as jest.Mock).mockResolvedValue(storedConnection());
-      await expect(service().getConnectionStatus(USER_ID, { services: ['slides'] })).rejects.toMatchObject({
+      await expect(service().getConnectionStatus(USER_ID, { services: ['photos'] })).rejects.toMatchObject({
         code: 'GOOGLE_UNKNOWN_SCOPE',
       });
     });

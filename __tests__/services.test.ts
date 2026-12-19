@@ -44,6 +44,7 @@ describe('reactory-google services', () => {
       expect(googleService.getDriveService()).toEqual({ id: 'google.DriveService@1.0.0' });
       expect(googleService.getDocsService()).toEqual({ id: 'google.DocsService@1.0.0' });
       expect(googleService.getSheetsService()).toEqual({ id: 'google.SheetsService@1.0.0' });
+      expect(googleService.getSlidesService()).toEqual({ id: 'google.SlidesService@1.0.0' });
       expect(googleService.getContactsService()).toEqual({ id: 'google.ContactsService@1.0.0' });
       expect(googleService.getTasksService()).toEqual({ id: 'google.TasksService@1.0.0' });
       expect(googleService.getAuditService()).toEqual({ id: 'google.GoogleAuditService@1.0.0' });

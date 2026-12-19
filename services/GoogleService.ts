@@ -24,6 +24,7 @@ import {
     { id: 'google.DriveService@1.0.0', alias: 'driveService' },
     { id: 'google.DocsService@1.0.0', alias: 'docsService' },
     { id: 'google.SheetsService@1.0.0', alias: 'sheetsService' },
+    { id: 'google.SlidesService@1.0.0', alias: 'slidesService' },
     { id: 'google.ContactsService@1.0.0', alias: 'contactsService' },
     { id: 'google.TasksService@1.0.0', alias: 'tasksService' },
     { id: 'google.GoogleAuditService@1.0.0', alias: 'googleAuditService' },
@@ -64,6 +65,10 @@ class GoogleService implements Reactory.Service.IReactoryService {
 
   getSheetsService(): any {
     return this.context.getService('google.SheetsService@1.0.0');
+  }
+
+  getSlidesService(): any {
+    return this.context.getService('google.SlidesService@1.0.0');
   }
 
   getContactsService(): any {
@@ -109,6 +114,7 @@ export const GoogleServiceDefinition: Reactory.Service.IReactoryServiceDefinitio
     { id: 'google.DriveService@1.0.0', alias: 'driveService' },
     { id: 'google.DocsService@1.0.0', alias: 'docsService' },
     { id: 'google.SheetsService@1.0.0', alias: 'sheetsService' },
+    { id: 'google.SlidesService@1.0.0', alias: 'slidesService' },
     { id: 'google.ContactsService@1.0.0', alias: 'contactsService' },
     { id: 'google.TasksService@1.0.0', alias: 'tasksService' },
     { id: 'google.GoogleAuditService@1.0.0', alias: 'googleAuditService' },

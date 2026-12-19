@@ -6,6 +6,7 @@ import { CalendarServiceDefinition } from './CalendarService';
 import { DriveServiceDefinition } from './DriveService';
 import { DocsServiceDefinition } from './DocsService';
 import { SheetsServiceDefinition } from './SheetsService';
+import { SlidesServiceDefinition } from './SlidesService';
 import { ContactsServiceDefinition } from './ContactsService';
 import { TasksServiceDefinition } from './TasksService';
 import { GoogleServiceDefinition } from './GoogleService';
@@ -18,6 +19,7 @@ const services: Reactory.Service.IReactoryServiceDefinition<any>[] = [
   DriveServiceDefinition,
   DocsServiceDefinition,
   SheetsServiceDefinition,
+  SlidesServiceDefinition,
   ContactsServiceDefinition,
   TasksServiceDefinition,
   GoogleServiceDefinition,
