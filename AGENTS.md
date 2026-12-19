@@ -124,13 +124,20 @@ reactory-google/
   cli/
     index.ts                # CLI commands (google:auth-status, google:list-connections, google:sync-gmail, google:sync-calendar)
   ai/
-    index.ts                # Exports GOOGLE_MACROS and GoogleWorkspacePersona
+    index.ts                # Exports GOOGLE_MACROS, GOOGLE_SKILLS and GoogleWorkspacePersona
     macros/
       index.ts              # All macro definitions (GOOGLE_MACROS) and their tools (GOOGLE_TOOLS)
     persona/
       GoogleWorkspaceAssistant/
         agent.yaml          # IAIPersona YAML configuration
         GoogleWorkspacePersona.ts  # TypeScript persona definition
+    skills/
+      index.ts              # GOOGLE_SKILLS (ISkillDefinition[]), registered as reactor.skills
+      connection/google-connection.md   # Service names, connection status, consent links, error codes
+      drive/finding-drive-files.md      # Ids from links, SearchDrive query syntax, folders
+      sheets/working-with-sheets.md     # A1 ranges, reading, written values, write vs append
+      docs/working-with-docs.md         # Reading, plain-text writing, safe replacing
+      slides/building-presentations.md  # Building a deck, layouts, editing slides
   utils/
     index.ts
     doc-text.ts             # Docs body → text (headings, lists, tables), document links
@@ -261,7 +268,7 @@ Specialized in managing Google Workspace operations through conversational AI. I
 | `SearchEmail` | Search Gmail messages by query |
 | `CreateCalendarEvent` | Create a Google Calendar event |
 | `ListCalendarEvents` | List upcoming calendar events |
-| `SearchDrive` | Search files in Google Drive |
+| `SearchDrive` | Search Google Drive with a Drive search expression (`name contains '...' and trashed = false`), `pageSize` 1–100, default 20 |
 | `GetSpreadsheetInfo` | List a spreadsheet's sheets (tabs), their sizes and named ranges (auto-executes) |
 | `ReadSpreadsheet` | Read the values in a Google Sheets range (auto-executes) |
 | `CreateSpreadsheet` | Create a spreadsheet, optionally with named sheets and in a Drive folder |
@@ -280,6 +287,20 @@ Specialized in managing Google Workspace operations through conversational AI. I
 | `CreateTask` | Create a task in Google Tasks |
 
 All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and use `context.getService(fqn)` to access Google services.
+
+### Skills
+
+Skills are markdown guides an agent loads on demand with the reactor's `searchSkills` and `readSkill` tools. The module registers them as `reactor.skills` (`GOOGLE_SKILLS` in `ai/skills/index.ts`); all are in the `google` namespace, version 1.0.0, for the `USER` and `ADMIN` roles.
+
+| Skill id | Covers |
+|---|---|
+| `google.googleConnection@1.0.0` | Service names per task, `GetConnectionStatus` statuses, consent links with `GetAuthUrl`, error codes, disconnecting |
+| `google.findingDriveFiles@1.0.0` | Ids from links, `SearchDrive` query syntax, choosing between matches, folders for new files |
+| `google.workingWithSheets@1.0.0` | `GetSpreadsheetInfo`, A1 ranges, what `ReadSpreadsheet` returns, how written values are read, write vs append, creating |
+| `google.workingWithDocs@1.0.0` | What `ReadGoogleDoc` returns, plain-text writing, appending, replacing safely, templates |
+| `google.buildingPresentations@1.0.0` | Planning and building a deck, layouts, speaker notes, editing and deleting slides |
+
+The persona's `features` tell it when to read each one, and `tools.includes` already lists `searchSkills` and `readSkill`.
 
 ## Documentation
 
@@ -301,6 +322,8 @@ All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and u
 - The interactive connection screen is the PWA client component `google.GoogleConnectionPanel@1.0.0`, shown in the profile's Connected Accounts section (`/profile?section=connections`). It verifies the status, connects or reconnects with the services the user ticks (returning to the same section), and disconnects through `googleDisconnectAccount`. `GoogleAccountConnectionForm` here is a read-only summary.
 - Slides (`SlidesService`, the `googlePresentation` query, `googlePresentationCreate` / `googleSlideAdd` / `googlePresentationReplaceText` / `googleSlideDelete`, and the Slides AI tools) need the `slides` service (`presentations` scope); reading also works with `slides_readonly`. A presentation is returned as an outline: each slide's `slideId`, `index`, title-placeholder text, other text (one entry per shape and per table row), speaker notes and `skipped`. Creating with a `folderId` goes through Drive (the Slides API cannot place a file in a folder), so it needs Drive access too. `addSlide` creates the slide from a predefined layout, then reads it back and fills the placeholders it actually has (title: TITLE or CENTERED_TITLE; body: BODY, else SUBTITLE; notes: the speaker-notes shape), because placeholders depend on the theme; text with no place is reported in `unplaced`, and a failure after the slide exists names its `slideId`. `deleteSlide` refuses an id that is not one of the presentation's slides. Error codes: `GOOGLE_SLIDES_UNKNOWN_LAYOUT`, `GOOGLE_SLIDES_INVALID_INDEX`, `GOOGLE_SLIDES_EMPTY_FIND`, `GOOGLE_SLIDES_NOT_A_SLIDE`.
 - Docs and Sheets writing: reading needs `docs` / `sheets` or their `_readonly` variants; writing needs `docs` / `sheets`. Creating a document or spreadsheet with a `folderId` goes through Drive (the Docs and Sheets APIs cannot place a file in a folder), so it needs Drive access too; a spreadsheet created that way gets its sheet titles afterwards, and a document's `content` is added after it exists — a failure after creation names the new file's id. `DocsService.getDocumentContent` (the `googleDocContent` query, `ReadGoogleDoc`) reads through the Docs API, so unlike `googleDocAsText` / `googleDocAsHtml` (Drive exports) it needs no Drive access; text is one line per paragraph with `#` headings, `- ` list items (indented by level) and table rows as `cell | cell`, cut to 50,000 characters by default (`truncated`, `length`). Only the document's first tab is read. `appendText` (`googleDocAppendText`) starts a new paragraph when the last one has text. `replaceText` returns `occurrencesChanged` and honours `matchCase` (`googleDocReplaceText` used to answer 0 and ignore it). Text is written as plain text. Rows written to Sheets (`updateValues`, `appendValues`, `batchUpdateValues`) must be lists of text, numbers or booleans (null is an empty cell) and are entered as typed (`USER_ENTERED`); `appendValues` inserts rows (`INSERT_ROWS`). Error codes: `GOOGLE_DOCS_EMPTY_TEXT`, `GOOGLE_DOCS_EMPTY_FIND`, `GOOGLE_SHEETS_INVALID_VALUES`. `GoogleDoc.url` is resolved from the id.
+- Skills (`ai/skills`) describe the tools as they behave today: change a skill with the tool it describes. `__tests__/skills.test.ts` checks that the skills name only tools, error codes, connection statuses, service names, slide layouts and skills that exist, and runs the reactor's real `searchSkills` / `readSkill` against them. The module's `reactor` object is built before the module literal because the core `IReactoryModule` type does not list `skills`. The server build copies `*.md` (`bin/build.app.rsync`), so the `require.resolve`d files are in the build.
+- `SearchDrive` and the `driveSearch` query pass their page size to `DriveService` as `maxResults` (they used to pass `pageSize`, which the service ignores, so Google returned up to 100 files). `SearchDrive` clamps it to 1–100. The query goes to Google as Drive's `q`, so it must be a search expression; a bare word is rejected. Files only in shared drives are not searched.
 - The AI tools return `code` and, for authorisation errors (`GOOGLE_NOT_CONNECTED`, `GOOGLE_RECONNECT_REQUIRED`, Google's 401 and insufficient-scopes 403), `instructions` that send the agent to `GetAuthUrl`. `GetConnectionStatus` always verifies.
 - Push notifications use Google Pub/Sub → webhook endpoint → queue processing
 - Batch operations and sync use the Reactory queue system (BullMQ)

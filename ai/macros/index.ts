@@ -529,8 +529,9 @@ const SearchDrive = async (params: any, state: ChatState) => {
   const driveService = context?.getService('google.DriveService@1.0.0') as any;
   if (!driveService) return fail('SearchDrive', params, 'Drive Service not available');
   try {
+    const pageSize = Math.min(Math.max(Math.trunc(Number(params.pageSize)) || 20, 1), 100);
     const data = await driveService.searchFiles(String(context.user?._id), params.query, {
-      pageSize: params.pageSize || 20,
+      maxResults: pageSize,
     });
     return ok('SearchDrive', params, data);
   } catch (error) {
@@ -557,12 +558,17 @@ const SearchDriveMacro: MacroComponentDefinition<typeof SearchDrive> = {
       function: {
         name: 'SearchDrive',
         icon: 'folder',
-        description: 'Search for files in Google Drive.',
+        description:
+          "Search Google Drive (My Drive and files shared with the user; not shared drives) with a Drive search expression, not plain words, e.g. name contains 'Budget' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false. Returns files[] (id, name, mimeType, webViewLink, modifiedTime, owners, parents) and nextPageToken when more files matched. The findingDriveFiles skill has the full syntax.",
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: 'Drive search query' },
-            pageSize: { type: 'number', description: 'Maximum files to return (default 20)' },
+            query: {
+              type: 'string',
+              description:
+                "Drive search expression, e.g. name contains 'Budget' and trashed = false. Values go in single quotes; escape a quote inside a value with a backslash.",
+            },
+            pageSize: { type: 'number', description: 'Maximum files to return, 1 to 100 (default 20)' },
           },
           required: ['query'],
         },
