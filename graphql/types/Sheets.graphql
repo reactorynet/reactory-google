@@ -67,7 +67,8 @@ extend type Query {
 
 # Mutations
 extend type Mutation {
-  spreadsheetCreate(title: String!, folderId: String): GoogleSpreadsheet
+  "Create a spreadsheet with one sheet per title. A folderId needs Drive access too."
+  spreadsheetCreate(title: String!, folderId: String, sheetTitles: [String!]): GoogleSpreadsheet
   sheetUpdateValues(spreadsheetId: String!, input: SheetValuesInput!): SheetValues
   sheetAppendValues(spreadsheetId: String!, input: SheetValuesInput!): SheetValues
   sheetClearValues(spreadsheetId: String!, range: String!): Boolean

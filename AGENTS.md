@@ -133,6 +133,8 @@ reactory-google/
         GoogleWorkspacePersona.ts  # TypeScript persona definition
   utils/
     index.ts
+    doc-text.ts             # Docs body → text (headings, lists, tables), document links
+    sheet-values.ts         # Checks rows written to Sheets, spreadsheet links
     encryption.ts           # AES-256-GCM encrypt/decrypt for tokens
     scopes.ts               # Google OAuth scope constants and helpers
     rateLimiter.ts          # Per-user Google API rate limiting
@@ -151,8 +153,8 @@ reactory-google/
 | `google.GmailService@1.0.0` | GmailService | Gmail messages, threads, labels, drafts, attachments |
 | `google.CalendarService@1.0.0` | CalendarService | Calendar events, calendars, free/busy, ACL |
 | `google.DriveService@1.0.0` | DriveService | Drive files, folders, permissions, shared drives |
-| `google.DocsService@1.0.0` | DocsService | Google Docs read/write, batch updates |
-| `google.SheetsService@1.0.0` | SheetsService | Sheets cell read/write, batch operations |
+| `google.DocsService@1.0.0` | DocsService | Google Docs text, create (in folders), append, replace text, batch updates |
+| `google.SheetsService@1.0.0` | SheetsService | Sheets summaries, cell read/write/append, create (in folders), batch operations |
 | `google.SlidesService@1.0.0` | SlidesService | Slides outlines, create, add/delete slides, replace text |
 | `google.ContactsService@1.0.0` | ContactsService | People API contacts and contact groups |
 | `google.TasksService@1.0.0` | TasksService | Task lists and tasks |
@@ -260,8 +262,15 @@ Specialized in managing Google Workspace operations through conversational AI. I
 | `CreateCalendarEvent` | Create a Google Calendar event |
 | `ListCalendarEvents` | List upcoming calendar events |
 | `SearchDrive` | Search files in Google Drive |
-| `ReadSpreadsheet` | Read data from a Google Sheet |
-| `CreateGoogleDoc` | Create a new Google Document |
+| `GetSpreadsheetInfo` | List a spreadsheet's sheets (tabs), their sizes and named ranges (auto-executes) |
+| `ReadSpreadsheet` | Read the values in a Google Sheets range (auto-executes) |
+| `CreateSpreadsheet` | Create a spreadsheet, optionally with named sheets and in a Drive folder |
+| `WriteSpreadsheetRange` | Write rows into a range, replacing what is there (values as typed: numbers, dates, formulas) |
+| `AppendSpreadsheetRows` | Add rows after a table's data (inserts rows, never overwrites) |
+| `ReadGoogleDoc` | Read a document as text: headings, list items and table rows kept (auto-executes, first 50,000 characters) |
+| `CreateGoogleDoc` | Create a new Google Document, optionally with text and in a Drive folder |
+| `AppendToGoogleDoc` | Add text at the end of a document, on a new paragraph when the last one has text |
+| `ReplaceGoogleDocText` | Replace text throughout a document; returns `occurrencesChanged` |
 | `ReadPresentation` | Read a presentation's slides: title, text, speaker notes and slide ids (auto-executes) |
 | `CreatePresentation` | Create a new Google Slides presentation, optionally in a Drive folder |
 | `AddSlide` | Add a slide with a predefined layout and fill its title, body and speaker notes |
@@ -291,6 +300,7 @@ All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and u
 - Consent return pages: `googleAuthUrl(scopes, returnTo)`, `googleRequestScopes(scopes, returnTo)` and `GET /google/auth/url?returnTo=` take the client page the callback should return to. It is stored in the OAuth state (never read from the callback URL) and must be a path on the client application (`utils/return-path.ts` refuses schemes, `//host`, backslashes and control characters with `GOOGLE_INVALID_RETURN_PATH`, HTTP 400 on REST). The callback reads it before using the state and redirects to `REACTORY_APPLICATION_URL` + that path with `google=connected`, or `google=error&reason=...` (including `access_denied` when the user cancels). Without a return page the `GOOGLE_AUTH_SUCCESS_REDIRECT` / `GOOGLE_AUTH_FAILURE_REDIRECT` URLs apply as before.
 - The interactive connection screen is the PWA client component `google.GoogleConnectionPanel@1.0.0`, shown in the profile's Connected Accounts section (`/profile?section=connections`). It verifies the status, connects or reconnects with the services the user ticks (returning to the same section), and disconnects through `googleDisconnectAccount`. `GoogleAccountConnectionForm` here is a read-only summary.
 - Slides (`SlidesService`, the `googlePresentation` query, `googlePresentationCreate` / `googleSlideAdd` / `googlePresentationReplaceText` / `googleSlideDelete`, and the Slides AI tools) need the `slides` service (`presentations` scope); reading also works with `slides_readonly`. A presentation is returned as an outline: each slide's `slideId`, `index`, title-placeholder text, other text (one entry per shape and per table row), speaker notes and `skipped`. Creating with a `folderId` goes through Drive (the Slides API cannot place a file in a folder), so it needs Drive access too. `addSlide` creates the slide from a predefined layout, then reads it back and fills the placeholders it actually has (title: TITLE or CENTERED_TITLE; body: BODY, else SUBTITLE; notes: the speaker-notes shape), because placeholders depend on the theme; text with no place is reported in `unplaced`, and a failure after the slide exists names its `slideId`. `deleteSlide` refuses an id that is not one of the presentation's slides. Error codes: `GOOGLE_SLIDES_UNKNOWN_LAYOUT`, `GOOGLE_SLIDES_INVALID_INDEX`, `GOOGLE_SLIDES_EMPTY_FIND`, `GOOGLE_SLIDES_NOT_A_SLIDE`.
+- Docs and Sheets writing: reading needs `docs` / `sheets` or their `_readonly` variants; writing needs `docs` / `sheets`. Creating a document or spreadsheet with a `folderId` goes through Drive (the Docs and Sheets APIs cannot place a file in a folder), so it needs Drive access too; a spreadsheet created that way gets its sheet titles afterwards, and a document's `content` is added after it exists — a failure after creation names the new file's id. `DocsService.getDocumentContent` (the `googleDocContent` query, `ReadGoogleDoc`) reads through the Docs API, so unlike `googleDocAsText` / `googleDocAsHtml` (Drive exports) it needs no Drive access; text is one line per paragraph with `#` headings, `- ` list items (indented by level) and table rows as `cell | cell`, cut to 50,000 characters by default (`truncated`, `length`). Only the document's first tab is read. `appendText` (`googleDocAppendText`) starts a new paragraph when the last one has text. `replaceText` returns `occurrencesChanged` and honours `matchCase` (`googleDocReplaceText` used to answer 0 and ignore it). Text is written as plain text. Rows written to Sheets (`updateValues`, `appendValues`, `batchUpdateValues`) must be lists of text, numbers or booleans (null is an empty cell) and are entered as typed (`USER_ENTERED`); `appendValues` inserts rows (`INSERT_ROWS`). Error codes: `GOOGLE_DOCS_EMPTY_TEXT`, `GOOGLE_DOCS_EMPTY_FIND`, `GOOGLE_SHEETS_INVALID_VALUES`. `GoogleDoc.url` is resolved from the id.
 - The AI tools return `code` and, for authorisation errors (`GOOGLE_NOT_CONNECTED`, `GOOGLE_RECONNECT_REQUIRED`, Google's 401 and insufficient-scopes 403), `instructions` that send the agent to `GetAuthUrl`. `GetConnectionStatus` always verifies.
 - Push notifications use Google Pub/Sub → webhook endpoint → queue processing
 - Batch operations and sync use the Reactory queue system (BullMQ)

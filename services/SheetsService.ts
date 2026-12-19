@@ -9,12 +9,18 @@ import {
   IBatchGetResponse,
   IBatchUpdateResponse,
   INamedRange,
+  ISpreadsheetCreateOptions,
+  ISpreadsheetSummary,
 } from '../types/sheets.types';
+import { SPREADSHEET_MIME_TYPE, spreadsheetUrl, toSheetRows } from '../utils/sheet-values';
 
 /**
  * Public API is **userId-first** (matching GoogleAuthService and the module's
  * resolvers / macros / CLI). `userId` falls back to the execution context user
  * when omitted.
+ *
+ * Reading needs the `sheets` or `sheets_readonly` scope and writing needs
+ * `sheets`. Creating a spreadsheet in a Drive folder also needs Drive access.
  */
 @service({
   id: 'google.SheetsService@1.0.0',
@@ -26,6 +32,7 @@ import {
   lifeCycle: 'singleton',
   dependencies: [
     { id: 'google.GoogleAuthService@1.0.0', alias: 'googleAuthService' },
+    { id: 'google.DriveService@1.0.0', alias: 'googleDriveService' },
   ],
 })
 class SheetsService implements Reactory.Service.IReactoryService {
@@ -45,6 +52,10 @@ class SheetsService implements Reactory.Service.IReactoryService {
     return this.context.getService('google.GoogleAuthService@1.0.0');
   }
 
+  private get driveService(): any {
+    return this.context.getService('google.DriveService@1.0.0');
+  }
+
   private getUserId(userId?: string): string {
     return String(userId || this.context.user?._id);
   }
@@ -61,18 +72,97 @@ class SheetsService implements Reactory.Service.IReactoryService {
     return res.data as IGoogleSpreadsheet;
   }
 
-  async createSpreadsheet(userId: string, title: string, sheetTitles: string[] = []): Promise<IGoogleSpreadsheet> {
+  /** The spreadsheet's title, link, sheets (tabs) with their sizes, and named ranges. */
+  async getSpreadsheetSummary(userId: string, spreadsheetId: string): Promise<ISpreadsheetSummary> {
     const sheets = await this.getClient(userId);
+    const res = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields:
+        'spreadsheetId,spreadsheetUrl,properties(title,locale,timeZone),' +
+        'sheets(properties(sheetId,title,index,sheetType,hidden,gridProperties(rowCount,columnCount,frozenRowCount))),' +
+        'namedRanges(name)',
+    });
+    const data: any = res.data ?? {};
+    const id = data.spreadsheetId ?? spreadsheetId;
+    return {
+      spreadsheetId: id,
+      title: data.properties?.title ?? null,
+      url: data.spreadsheetUrl ?? spreadsheetUrl(id),
+      locale: data.properties?.locale ?? null,
+      timeZone: data.properties?.timeZone ?? null,
+      sheets: (data.sheets ?? []).map((sheet: any) => {
+        const p = sheet?.properties ?? {};
+        return {
+          sheetId: p.sheetId ?? null,
+          title: p.title ?? '',
+          index: p.index ?? null,
+          sheetType: p.sheetType ?? null,
+          hidden: p.hidden === true,
+          rowCount: p.gridProperties?.rowCount ?? null,
+          columnCount: p.gridProperties?.columnCount ?? null,
+          frozenRowCount: p.gridProperties?.frozenRowCount ?? 0,
+        };
+      }),
+      namedRanges: (data.namedRanges ?? []).map((range: any) => range?.name).filter(Boolean),
+    };
+  }
+
+  /**
+   * Create a spreadsheet, with one sheet (tab) per title (Google adds "Sheet1"
+   * when none are given). With `folderId` it is created through Drive, because
+   * the Sheets API cannot place a file in a folder; that needs Drive access,
+   * and the sheet titles are then applied to the new file. If that fails the
+   * error names the new spreadsheet's id.
+   */
+  async createSpreadsheet(
+    userId: string,
+    title: string,
+    sheetTitles: string[] = [],
+    options: ISpreadsheetCreateOptions = {},
+  ): Promise<IGoogleSpreadsheet> {
     // Defensive: callers historically passed a folderId string here. Only a real
     // array of titles should seed sheets.
-    const titles = Array.isArray(sheetTitles) ? sheetTitles : [];
-    const res = await sheets.spreadsheets.create({
-      requestBody: {
-        properties: { title },
-        sheets: titles.map((t) => ({ properties: { title: t } })),
-      },
+    const titles = (Array.isArray(sheetTitles) ? sheetTitles : []).filter(
+      (t) => typeof t === 'string' && t.trim() !== '',
+    );
+    const sheets = await this.getClient(userId);
+
+    if (!options?.folderId) {
+      const res = await sheets.spreadsheets.create({
+        requestBody: {
+          properties: { title },
+          sheets: titles.map((t) => ({ properties: { title: t } })),
+        },
+      });
+      return res.data as IGoogleSpreadsheet;
+    }
+
+    const file = await this.driveService.createFile(userId, {
+      name: title,
+      mimeType: SPREADSHEET_MIME_TYPE,
+      parents: [options.folderId],
     });
-    return res.data as IGoogleSpreadsheet;
+    try {
+      if (titles.length > 0) {
+        const created = await this.getSpreadsheet(userId, file.id);
+        const firstSheetId = created.sheets?.[0]?.properties?.sheetId ?? 0;
+        await sheets.spreadsheets.batchUpdate({
+          spreadsheetId: file.id,
+          requestBody: {
+            requests: [
+              { updateSheetProperties: { properties: { sheetId: firstSheetId, title: titles[0] }, fields: 'title' } },
+              ...titles.slice(1).map((t) => ({ addSheet: { properties: { title: t } } })),
+            ],
+          },
+        });
+      }
+      return await this.getSpreadsheet(userId, file.id);
+    } catch (error: any) {
+      throw Object.assign(
+        new Error(`The spreadsheet was created (spreadsheetId ${file.id}) but could not be set up: ${error?.message ?? error}`),
+        { code: error?.code, spreadsheetId: file.id },
+      );
+    }
   }
 
   async getValues(userId: string, spreadsheetId: string, range: string): Promise<ISheetValues> {
@@ -91,12 +181,13 @@ class SheetsService implements Reactory.Service.IReactoryService {
     range: string,
     values: any[][]
   ): Promise<ISheetUpdateResponse> {
+    const rows = toSheetRows(values);
     const sheets = await this.getClient(userId);
     const res = await sheets.spreadsheets.values.update({
       spreadsheetId,
       range,
       valueInputOption: 'USER_ENTERED',
-      requestBody: { range, majorDimension: 'ROWS', values },
+      requestBody: { range, majorDimension: 'ROWS', values: rows },
     });
     return res.data as ISheetUpdateResponse;
   }
@@ -107,12 +198,16 @@ class SheetsService implements Reactory.Service.IReactoryService {
     range: string,
     values: any[][]
   ): Promise<ISheetAppendResponse> {
+    const rows = toSheetRows(values);
     const sheets = await this.getClient(userId);
+    // INSERT_ROWS adds rows after the table instead of writing over whatever
+    // sits below it.
     const res = await sheets.spreadsheets.values.append({
       spreadsheetId,
       range,
       valueInputOption: 'USER_ENTERED',
-      requestBody: { range, majorDimension: 'ROWS', values },
+      insertDataOption: 'INSERT_ROWS',
+      requestBody: { range, majorDimension: 'ROWS', values: rows },
     });
     return res.data as ISheetAppendResponse;
   }
@@ -139,11 +234,12 @@ class SheetsService implements Reactory.Service.IReactoryService {
     data: Array<{ range: string; values: any[][] }>
   ): Promise<IBatchUpdateResponse> {
     const sheets = await this.getClient(userId);
+    const checked = (data ?? []).map((d) => ({ range: d.range, majorDimension: 'ROWS', values: toSheetRows(d.values) }));
     const res = await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId,
       requestBody: {
         valueInputOption: 'USER_ENTERED',
-        data: data.map((d) => ({ range: d.range, majorDimension: 'ROWS', values: d.values })),
+        data: checked,
       },
     });
     return res.data as IBatchUpdateResponse;
@@ -253,6 +349,7 @@ export const SheetsServiceDefinition: Reactory.Service.IReactoryServiceDefinitio
   serviceType: 'data',
   dependencies: [
     { id: 'google.GoogleAuthService@1.0.0', alias: 'googleAuthService' },
+    { id: 'google.DriveService@1.0.0', alias: 'googleDriveService' },
   ],
 };
 

@@ -10,11 +10,35 @@ type GoogleDoc {
   namedStyles: JSON
   revisionId: String
   suggestionsViewMode: String
+  "The document's edit link."
+  url: String
+}
+
+"A document reduced to its text."
+type GoogleDocContent {
+  documentId: String!
+  title: String
+  revisionId: String
+  url: String!
+  "One line per paragraph. Headings start with #, list items with - , and table rows join their cells with | ."
+  text: String!
+  "Length of the whole text, before any cut."
+  length: Int!
+  "True when text was cut to maxLength."
+  truncated: Boolean!
+}
+
+type GoogleDocAppendResult {
+  documentId: String!
+  "True when the text was started on a new paragraph."
+  newParagraph: Boolean!
 }
 
 # Queries
 extend type Query {
   googleDoc(documentId: String!): GoogleDoc
+  "The document's text through the Docs API (needs only the docs scope). maxLength defaults to 50000."
+  googleDocContent(documentId: String!, maxLength: Int): GoogleDocContent
   googleDocAsHtml(documentId: String!): String
   googleDocAsText(documentId: String!): String
 }
@@ -23,5 +47,7 @@ extend type Query {
 extend type Mutation {
   googleDocCreate(title: String!, folderId: String): GoogleDoc
   googleDocInsertText(documentId: String!, text: String!, index: Int): Boolean
+  "Add text at the end of the document, on a new paragraph when the last one has text."
+  googleDocAppendText(documentId: String!, text: String!): GoogleDocAppendResult
   googleDocReplaceText(documentId: String!, findText: String!, replaceText: String!, matchCase: Boolean): Int
 }

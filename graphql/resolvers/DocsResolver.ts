@@ -1,6 +1,7 @@
 import Reactory from '@reactorynet/reactory-core';
 import { roles } from '@reactory/server-core/authentication/decorators';
-import { resolver, query, mutation } from '@reactory/server-core/models/graphql/decorators/resolver';
+import { resolver, query, mutation, property } from '@reactory/server-core/models/graphql/decorators/resolver';
+import { documentUrl } from '../../utils/doc-text';
 
 @resolver
 class DocsResolver {
@@ -20,6 +21,24 @@ class DocsResolver {
     context: Reactory.Server.IReactoryContext,
   ) {
     return this.getService(context).getDocument(String(context.user._id), params.documentId);
+  }
+
+  /** The document's edit link, built from its id. */
+  @property('GoogleDoc', 'url')
+  resolveUrl(doc: { documentId?: string }): string | null {
+    return doc?.documentId ? documentUrl(doc.documentId) : null;
+  }
+
+  @roles(['USER'], 'args.context')
+  @query('googleDocContent')
+  async getDocumentContent(
+    _obj: any,
+    params: { documentId: string; maxLength?: number | null },
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    return this.getService(context).getDocumentContent(String(context.user._id), params.documentId, {
+      maxLength: params.maxLength ?? undefined,
+    });
   }
 
   @roles(['USER'], 'args.context')
@@ -49,7 +68,9 @@ class DocsResolver {
     params: { title: string; folderId?: string },
     context: Reactory.Server.IReactoryContext,
   ) {
-    return this.getService(context).createDocument(String(context.user._id), params.title, params.folderId);
+    return this.getService(context).createDocument(String(context.user._id), params.title, {
+      folderId: params.folderId || undefined,
+    });
   }
 
   @roles(['USER'], 'args.context')
@@ -69,20 +90,29 @@ class DocsResolver {
   }
 
   @roles(['USER'], 'args.context')
+  @mutation('googleDocAppendText')
+  async appendText(
+    _obj: any,
+    params: { documentId: string; text: string },
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    return this.getService(context).appendText(String(context.user._id), params.documentId, params.text);
+  }
+
+  @roles(['USER'], 'args.context')
   @mutation('googleDocReplaceText')
   async replaceText(
     _obj: any,
     params: { documentId: string; findText: string; replaceText: string; matchCase?: boolean },
     context: Reactory.Server.IReactoryContext,
   ) {
-    const result = await this.getService(context).replaceText(
+    return this.getService(context).replaceText(
       String(context.user._id),
       params.documentId,
       params.findText,
       params.replaceText,
-      params.matchCase,
+      { matchCase: params.matchCase === true },
     );
-    return result?.occurrencesChanged || 0;
   }
 }
 

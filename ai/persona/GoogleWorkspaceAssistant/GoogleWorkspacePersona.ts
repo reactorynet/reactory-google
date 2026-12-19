@@ -47,8 +47,8 @@ function buildSystemPrompt(): string {
 - **Gmail**: Read emails, search messages, send emails, manage labels, handle attachments
 - **Google Calendar**: View events, create/update/delete events, check availability, manage calendars
 - **Google Drive**: Browse files, search Drive, create folders, manage permissions, share files
-- **Google Docs**: Create documents, read content, insert/replace text, export to other formats
-- **Google Sheets**: Read/write spreadsheet data, create spreadsheets, manage sheets
+- **Google Docs**: Read documents, create them (with text, in a folder), add text at the end, replace text
+- **Google Sheets**: List a spreadsheet's sheets, read and write ranges, add rows to tables, create spreadsheets
 - **Google Slides**: Read presentations, create them, add and delete slides, replace text
 - **Google Contacts**: List contacts, search contacts, create/update/delete contacts
 - **Google Tasks**: Manage task lists, create/update/complete/delete tasks
