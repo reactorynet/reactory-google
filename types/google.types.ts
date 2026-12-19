@@ -23,6 +23,10 @@ export interface IGoogleToken {
   connectedAt: Date;
   lastRefreshedAt?: Date;
   revokedAt?: Date;
+  /** When Google rejected the refresh token; the user must reconnect. */
+  refreshFailedAt?: Date;
+  /** Google's error for that rejection, e.g. `invalid_grant`. */
+  refreshFailureReason?: string;
   metadata?: any;
   createdAt?: Date;
   updatedAt?: Date;
@@ -65,6 +69,26 @@ export interface IGoogleModuleConfig {
   cacheEnabled?: boolean;
 }
 
+/** Whether the granted scopes cover one service (see utils/scope-helpers). */
+export interface IGoogleServiceAccess {
+  service: string;
+  granted: boolean;
+  missingScopes: string[];
+}
+
+export interface IGoogleConnectionStatusOptions {
+  /**
+   * Services the caller needs (same entries as getAuthorizationUrl). When any
+   * of their scopes is missing the status is PARTIAL_ACCESS.
+   */
+  services?: string[];
+  /**
+   * Refresh an access token that is due before reporting, so a grant Google
+   * no longer honours shows as TOKEN_EXPIRED. Costs at most one call to Google.
+   */
+  verify?: boolean;
+}
+
 export interface IGoogleConnection {
   userId: string;
   googleEmail?: string;
@@ -74,6 +98,16 @@ export interface IGoogleConnection {
   lastRefreshedAt?: Date;
   /** Expiry of the current access token (matches GoogleConnection.expiresAt in the schema). */
   expiresAt?: Date;
+  /** The user must go through consent again before Google calls can work. */
+  needsReconnect?: boolean;
+  /** Why: `revoked`, or Google's refresh error such as `invalid_grant`. */
+  reconnectReason?: string;
+  /** When Google rejected the refresh token. */
+  refreshFailedAt?: Date;
+  /** Scopes the requested services need that were not granted. */
+  missingScopes?: string[];
+  /** Per-service coverage of the granted scopes. */
+  services?: IGoogleServiceAccess[];
 }
 
 /** Outcome of GoogleAuthService.revokeAccess (disconnecting a Google account). */

@@ -1,8 +1,12 @@
 # Google Workspace Auth Types
 
 # Mirrors google.GoogleConnectionStatus in types/google.types.ts.
-# getConnectionStatus() can return DISCONNECTED, CONNECTED, TOKEN_EXPIRED or REVOKED;
-# AUTHORIZING and PARTIAL_ACCESS are reserved for the incremental-consent flow.
+#   DISCONNECTED    nothing stored
+#   CONNECTED       stored and usable (an access token past its hour is refreshed on the next call)
+#   TOKEN_EXPIRED   Google rejected the refresh token; the user must reconnect
+#   REVOKED         left by an older disconnect; the user must reconnect
+#   PARTIAL_ACCESS  usable, but missing scopes the requested services need
+# AUTHORIZING is reserved.
 enum GoogleConnectionStatus {
   DISCONNECTED
   AUTHORIZING
@@ -12,13 +16,30 @@ enum GoogleConnectionStatus {
   PARTIAL_ACCESS
 }
 
+# Whether the granted scopes cover one service.
+type GoogleServiceAccess {
+  service: String!
+  granted: Boolean!
+  missingScopes: [String!]!
+}
+
 type GoogleConnection {
   userId: String!
   status: GoogleConnectionStatus!
   email: String
   grantedScopes: [String!]!
   connectedAt: DateTime
+  lastRefreshedAt: DateTime
   expiresAt: DateTime
+  # The user must go through consent again before Google calls can work.
+  needsReconnect: Boolean!
+  # Why: "revoked", or Google's refresh error such as "invalid_grant".
+  reconnectReason: String
+  refreshFailedAt: DateTime
+  # Scopes the services passed to googleConnectionStatus need that were not granted.
+  missingScopes: [String!]!
+  # Per-service coverage: gmail, calendar, drive, docs, sheets, contacts, tasks.
+  services: [GoogleServiceAccess!]!
 }
 
 type GoogleAuthUrl {
@@ -27,12 +48,17 @@ type GoogleAuthUrl {
 
 # Queries
 extend type Query {
-  googleConnectionStatus: GoogleConnection
+  # services: service keys the caller needs; any missing scope makes the status PARTIAL_ACCESS.
+  # verify: refresh a due access token first, so a grant Google rejects shows as TOKEN_EXPIRED.
+  googleConnectionStatus(services: [String!], verify: Boolean): GoogleConnection
+  # scopes: service keys (gmail, calendar, drive, docs, sheets, contacts, tasks, their
+  # _readonly variants) or the scope URLs they contain. Unknown entries are an error.
   googleAuthUrl(scopes: [String!]): GoogleAuthUrl
 }
 
 # Mutations
 extend type Mutation {
   googleDisconnect: Boolean
+  # scopes: as for googleAuthUrl; the URL also keeps the scopes already granted.
   googleRequestScopes(scopes: [String!]!): GoogleAuthUrl
 }

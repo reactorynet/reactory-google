@@ -1,6 +1,7 @@
 import Reactory from '@reactorynet/reactory-core';
 import { roles } from '@reactory/server-core/authentication/decorators';
 import { resolver, query, mutation, property } from '@reactory/server-core/models/graphql/decorators/resolver';
+import { getServiceAccess } from '../../utils/scope-helpers';
 
 @resolver
 class AuthResolver {
@@ -10,12 +11,15 @@ class AuthResolver {
   @query('googleConnectionStatus')
   async getConnectionStatus(
     _obj: any,
-    _params: Record<string, unknown>,
+    params: { services?: string[] | null; verify?: boolean | null },
     context: Reactory.Server.IReactoryContext,
   ) {
     const authService = context.getService('google.GoogleAuthService@1.0.0') as any;
     if (!authService) throw new Error('Google Auth Service not available');
-    return authService.getConnectionStatus(String(context.user._id));
+    return authService.getConnectionStatus(String(context.user._id), {
+      services: params?.services ?? undefined,
+      verify: params?.verify === true,
+    });
   }
 
   @roles(['USER'], 'args.context')
@@ -80,6 +84,24 @@ class AuthResolver {
   @property('GoogleConnection', 'expiresAt')
   resolveExpiresAt(obj: any): Date | null {
     return obj?.expiresAt ?? null;
+  }
+
+  // The fields below are non-null in the schema. The service always sets them;
+  // these keep an older or partial status object (CLI, REST) from failing the query.
+
+  @property('GoogleConnection', 'needsReconnect')
+  resolveNeedsReconnect(obj: any): boolean {
+    return Boolean(obj?.needsReconnect);
+  }
+
+  @property('GoogleConnection', 'missingScopes')
+  resolveMissingScopes(obj: any): string[] {
+    return Array.isArray(obj?.missingScopes) ? obj.missingScopes : [];
+  }
+
+  @property('GoogleConnection', 'services')
+  resolveServices(obj: any): any[] {
+    return Array.isArray(obj?.services) ? obj.services : getServiceAccess(obj?.grantedScopes ?? []);
   }
 }
 

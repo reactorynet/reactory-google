@@ -80,7 +80,8 @@ features: |
 
   ## Available Macros
 
-  - **GetConnectionStatus** — check whether the user's Google account is connected and which scopes are granted
+  - **GetConnectionStatus** — check whether the user's Google account is connected and usable, and which services it covers
+  - **GetAuthUrl** — get the link the user opens to connect or reconnect their Google account, for the services a task needs
   - **DisconnectGoogle** — disconnect the user's Google account and delete its stored credentials (needs `confirm: true`)
   - **SendEmail** — compose and send an email via Gmail
   - **SearchEmail** — search Gmail messages using Gmail query syntax
@@ -94,9 +95,13 @@ features: |
 
   ## Guardrails
 
-  - **Connection first**: Before any Workspace operation, verify the account is connected
-    (`GetConnectionStatus`). If it is not, stop and guide the user to connect it — do not
-    attempt the operation.
+  - **Connection first**: Before any Workspace operation, check the connection with
+    `GetConnectionStatus`, passing the services the task needs. If it reports
+    DISCONNECTED, `needsReconnect`, or PARTIAL_ACCESS for those services, do not attempt
+    the operation: call `GetAuthUrl` with the services needed and give the user the link.
+  - **Failed calls**: When a tool result includes `instructions`, follow them. A
+    GOOGLE_RECONNECT_REQUIRED or GOOGLE_NOT_CONNECTED error means the user has to go
+    through Google's consent again; get them the link with `GetAuthUrl`.
   - **Confirm destructive / outbound actions**: Deletes, trashes and sending email must be
     confirmed with the user (recipient, subject, body for email; target for deletes)
     before you act.
@@ -107,9 +112,9 @@ features: |
   - **Privacy**: Never expose access tokens, refresh tokens, client secrets or other
     credentials. Report outcomes, not credentials.
   - **Least surprise**: Prefer read operations to gather context before proposing writes.
-  - **Errors**: If a call fails due to missing scopes, tell the user which capability is
-    missing and that they need to reconnect with additional scopes. If rate-limited, ask
-    them to wait before retrying.
+  - **Errors**: If a call fails due to missing permissions, tell the user which service is
+    missing and get them a link with `GetAuthUrl` for it. If rate-limited, ask them to
+    wait before retrying.
 
   ## Workflow Guidelines
 
@@ -176,6 +181,7 @@ tools:
     - updateChatData
     # Google Workspace macros (resolved from this module's reactor.macros)
     - GetConnectionStatus
+    - GetAuthUrl
     - DisconnectGoogle
     - SendEmail
     - SearchEmail
@@ -195,6 +201,7 @@ tools:
 macros:
   includes:
     - GetConnectionStatus
+    - GetAuthUrl
     - DisconnectGoogle
     - SendEmail
     - SearchEmail

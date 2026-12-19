@@ -246,7 +246,7 @@ Specialized in managing Google Workspace operations through conversational AI. I
 
 | Tool Name | Description |
 |---|---|
-| `GetConnectionStatus` | Check Google account connection status |
+| `GetConnectionStatus` | Check the connection (verifies the refresh), optionally for the services a task needs |
 | `GetAuthUrl` | Generate the OAuth consent URL for the current user |
 | `DisconnectGoogle` | Revoke the grant and delete the stored credentials (needs approval and `confirm: true`) |
 | `SendEmail` | Compose and send email via Gmail |
@@ -274,6 +274,10 @@ All macros are `Reactory.AI.MacroToolDefinition` typed, run on the server, and u
 - Tokens are AES-256-GCM encrypted at rest; never stored in plaintext
 - Disconnecting (`GoogleAuthService.revokeAccess`, behind the `googleDisconnect` mutation, `POST /google/auth/disconnect` and the `DisconnectGoogle` tool) revokes the refresh token at Google (falling back to the access token), then **deletes** the `google_tokens` record, the cached access token and the user's `google_sync_states`, and deactivates push channels. It deletes the credentials even when Google rejects the revocation and reports that as `revokedAtGoogle: false`. Audit logs are kept. Push channels are not yet stopped at Google.
 - A `google_tokens` record with `revokedAt` set (left by disconnects before the record was deleted) is never used: `getToken` and `refreshAccessToken` throw `GOOGLE_NOT_CONNECTED`. Reconnecting clears `revokedAt` with an explicit `$unset`; Mongoose drops a `revokedAt: undefined` from an update.
+- Connection status (`getConnectionStatus(userId, { services?, verify? })`, the `googleConnectionStatus(services, verify)` query, `GET /google/auth/status?services=&verify=`): `CONNECTED` means stored and usable, even when the one-hour access token has lapsed (the next call refreshes it). `TOKEN_EXPIRED` means Google rejected the refresh token, and `REVOKED` is a record left by an older disconnect; both set `needsReconnect` and `reconnectReason`. `PARTIAL_ACCESS` means the scopes the requested `services` need are not all granted (`missingScopes`). Every status lists per-service coverage in `services`. `verify` refreshes a due access token first, so a grant removed at Google shows up; without it the status reads only the database.
+- When Google answers a refresh with `invalid_grant`, `refreshAccessToken` sets `refreshFailedAt` and `refreshFailureReason` on the record (only if it still holds the rejected refresh token), clears the cached token and throws `GOOGLE_RECONNECT_REQUIRED`. Later calls fail fast with that code without calling Google, until a new consent `$unset`s both fields. Network and client-configuration errors mark nothing.
+- Scope requests (`googleAuthUrl`, `googleRequestScopes`, `GetAuthUrl`, `GET /google/auth/url`) take service keys from `GOOGLE_SCOPES` (gmail, calendar, drive, docs, sheets, contacts, tasks and their `_readonly` variants, case-insensitive) or the scope URLs they contain, and always add the profile scopes. Anything else throws `GOOGLE_UNKNOWN_SCOPE` (HTTP 400 on REST). `requestAdditionalScopes` keeps the scopes already granted.
+- The AI tools return `code` and, for authorisation errors (`GOOGLE_NOT_CONNECTED`, `GOOGLE_RECONNECT_REQUIRED`, Google's 401 and insufficient-scopes 403), `instructions` that send the agent to `GetAuthUrl`. `GetConnectionStatus` always verifies.
 - Push notifications use Google Pub/Sub → webhook endpoint → queue processing
 - Batch operations and sync use the Reactory queue system (BullMQ)
 - All public operations produce audit log entries
