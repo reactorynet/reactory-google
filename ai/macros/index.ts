@@ -20,6 +20,8 @@ import {
   MacroToolDefinition,
 } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import { GOOGLE_SLIDE_LAYOUTS } from '../../types/slides.types';
+import { DEFAULT_DOC_TEXT_LIMIT, documentUrl } from '../../utils/doc-text';
+import { spreadsheetUrl } from '../../utils/sheet-values';
 
 const GOOGLE_NS = 'google';
 const GOOGLE_VERSION = '1.0.0';
@@ -570,15 +572,78 @@ const SearchDriveMacro: MacroComponentDefinition<typeof SearchDrive> = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ReadSpreadsheet
+// Google Sheets
+//
+// GetSpreadsheetInfo and ReadSpreadsheet only read, so they run without asking.
+// The write tools are not safe for auto-execution, so approval modes ask the
+// user first. Values are written as if typed into Sheets (USER_ENTERED).
 // ─────────────────────────────────────────────────────────────────────────────
+const sheetsServiceFrom = (state: ChatState) =>
+  state?.context?.getService('google.SheetsService@1.0.0') as any;
+
+const SPREADSHEET_ID_PARAM = {
+  type: 'string',
+  description: 'Spreadsheet ID: the part after /spreadsheets/d/ in its link. Use SearchDrive to find it by name.',
+};
+
+const A1_RANGE_NOTE =
+  "A1 notation, e.g. \"Sheet1!A1:C10\". Quote sheet names with spaces: \"'Q3 Sales'!A1\". A sheet name alone means the whole sheet.";
+
+const SHEET_ROWS_PARAM = {
+  type: 'array',
+  description:
+    'Rows of cells, e.g. [["Name", "Total"], ["Ann", "3"]]. Cells are read as if typed into Sheets: numbers and dates become numbers and dates, and text starting with = is a formula. An empty string leaves a cell empty.',
+  items: { type: 'array', items: { type: 'string' } },
+};
+
+const GetSpreadsheetInfo = async (params: any, state: ChatState) => {
+  const sheetsService = sheetsServiceFrom(state);
+  if (!sheetsService) return fail('GetSpreadsheetInfo', params, 'Sheets Service not available');
+  try {
+    const data = await sheetsService.getSpreadsheetSummary(String(state.context.user?._id), params.spreadsheetId);
+    return ok('GetSpreadsheetInfo', params, data);
+  } catch (error) {
+    return failFrom('GetSpreadsheetInfo', params, error);
+  }
+};
+
+const GetSpreadsheetInfoMacro: MacroComponentDefinition<typeof GetSpreadsheetInfo> = {
+  nameSpace: GOOGLE_NS,
+  name: 'GetSpreadsheetInfo',
+  version: GOOGLE_VERSION,
+  component: GetSpreadsheetInfo,
+  description: 'List the sheets (tabs) of a Google Sheets spreadsheet',
+  alias: 'GetSpreadsheetInfo',
+  runat: 'server',
+  icon: 'table_view',
+  roles: ROLE_SET,
+  tags: ['google', 'sheets', 'spreadsheet', 'read'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: true,
+      function: {
+        name: 'GetSpreadsheetInfo',
+        icon: 'table_view',
+        description:
+          'Describe a Google Sheets spreadsheet: its title, url, sheets[] (title, sheetId, rowCount, columnCount, frozenRowCount, hidden) and named ranges. Call it first to learn the sheet names for ReadSpreadsheet and the write tools. rowCount is the grid size, not how many rows hold data.',
+        parameters: {
+          type: 'object',
+          properties: { spreadsheetId: SPREADSHEET_ID_PARAM },
+          required: ['spreadsheetId'],
+        },
+      },
+    },
+  ],
+};
+
 const ReadSpreadsheet = async (params: any, state: ChatState) => {
-  const { context } = state;
-  const sheetsService = context?.getService('google.SheetsService@1.0.0') as any;
+  const sheetsService = sheetsServiceFrom(state);
   if (!sheetsService) return fail('ReadSpreadsheet', params, 'Sheets Service not available');
   try {
     const data = await sheetsService.getValues(
-      String(context.user?._id),
+      String(state.context.user?._id),
       params.spreadsheetId,
       params.range,
     );
@@ -607,12 +672,13 @@ const ReadSheetMacro: MacroComponentDefinition<typeof ReadSpreadsheet> = {
       function: {
         name: 'ReadSpreadsheet',
         icon: 'table_chart',
-        description: 'Read values from a Google Sheets spreadsheet range.',
+        description:
+          'Read the values in a Google Sheets range, as shown in the sheet. Returns { range, values } with one array per row; trailing empty rows and cells are left out.',
         parameters: {
           type: 'object',
           properties: {
-            spreadsheetId: { type: 'string', description: 'Spreadsheet ID' },
-            range: { type: 'string', description: 'A1 notation range (e.g. "Sheet1!A1:C10")' },
+            spreadsheetId: SPREADSHEET_ID_PARAM,
+            range: { type: 'string', description: A1_RANGE_NOTE },
           },
           required: ['spreadsheetId', 'range'],
         },
@@ -621,20 +687,261 @@ const ReadSheetMacro: MacroComponentDefinition<typeof ReadSpreadsheet> = {
   ],
 };
 
+const CreateSpreadsheet = async (params: any, state: ChatState) => {
+  const sheetsService = sheetsServiceFrom(state);
+  if (!sheetsService) return fail('CreateSpreadsheet', params, 'Sheets Service not available');
+  try {
+    const created = await sheetsService.createSpreadsheet(
+      String(state.context.user?._id),
+      params.title,
+      Array.isArray(params.sheetTitles) ? params.sheetTitles : [],
+      { folderId: params.folderId || undefined },
+    );
+    const data = {
+      spreadsheetId: created?.spreadsheetId,
+      title: created?.properties?.title ?? params.title,
+      url: created?.spreadsheetUrl ?? (created?.spreadsheetId ? spreadsheetUrl(created.spreadsheetId) : undefined),
+      sheets: (created?.sheets ?? []).map((sheet: any) => ({
+        sheetId: sheet?.properties?.sheetId,
+        title: sheet?.properties?.title,
+      })),
+    };
+    return ok('CreateSpreadsheet', params, data, `Spreadsheet created: ${data.url}`);
+  } catch (error) {
+    return failFrom('CreateSpreadsheet', params, error);
+  }
+};
+
+const CreateSpreadsheetMacro: MacroComponentDefinition<typeof CreateSpreadsheet> = {
+  nameSpace: GOOGLE_NS,
+  name: 'CreateSpreadsheet',
+  version: GOOGLE_VERSION,
+  component: CreateSpreadsheet,
+  description: 'Create a new Google Sheets spreadsheet',
+  alias: 'CreateSpreadsheet',
+  runat: 'server',
+  icon: 'add_chart',
+  roles: ROLE_SET,
+  tags: ['google', 'sheets', 'spreadsheet', 'create'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'CreateSpreadsheet',
+        icon: 'add_chart',
+        description:
+          'Create a new, empty Google Sheets spreadsheet. Returns { spreadsheetId, title, url, sheets[] }. Fill it with WriteSpreadsheetRange.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Spreadsheet title' },
+            sheetTitles: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Names for its sheets (tabs), in order. Omit for one sheet called Sheet1.',
+            },
+            folderId: {
+              type: 'string',
+              description: 'Drive folder ID to create it in. Needs the drive service as well as sheets.',
+            },
+          },
+          required: ['title'],
+        },
+      },
+    },
+  ],
+};
+
+const WriteSpreadsheetRange = async (params: any, state: ChatState) => {
+  const sheetsService = sheetsServiceFrom(state);
+  if (!sheetsService) return fail('WriteSpreadsheetRange', params, 'Sheets Service not available');
+  try {
+    const result = await sheetsService.updateValues(
+      String(state.context.user?._id),
+      params.spreadsheetId,
+      params.range,
+      params.values,
+    );
+    const data = {
+      updatedRange: result?.updatedRange,
+      updatedRows: result?.updatedRows ?? 0,
+      updatedColumns: result?.updatedColumns ?? 0,
+      updatedCells: result?.updatedCells ?? 0,
+    };
+    return ok('WriteSpreadsheetRange', params, data, `Wrote ${data.updatedCells} cell(s) in ${data.updatedRange}.`);
+  } catch (error) {
+    return failFrom('WriteSpreadsheetRange', params, error);
+  }
+};
+
+const WriteSpreadsheetRangeMacro: MacroComponentDefinition<typeof WriteSpreadsheetRange> = {
+  nameSpace: GOOGLE_NS,
+  name: 'WriteSpreadsheetRange',
+  version: GOOGLE_VERSION,
+  component: WriteSpreadsheetRange,
+  description: 'Write values into a Google Sheets range',
+  alias: 'WriteSpreadsheetRange',
+  runat: 'server',
+  icon: 'edit_note',
+  roles: ROLE_SET,
+  tags: ['google', 'sheets', 'spreadsheet', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'WriteSpreadsheetRange',
+        icon: 'edit_note',
+        description:
+          'Write rows of values into a Google Sheets range, starting at its top-left cell and replacing what is there. Read the range first if it may hold data. Returns { updatedRange, updatedRows, updatedColumns, updatedCells }. To add rows after existing data, use AppendSpreadsheetRows.',
+        parameters: {
+          type: 'object',
+          properties: {
+            spreadsheetId: SPREADSHEET_ID_PARAM,
+            range: { type: 'string', description: `Where to write. ${A1_RANGE_NOTE} A single cell such as "Sheet1!A1" is enough.` },
+            values: SHEET_ROWS_PARAM,
+          },
+          required: ['spreadsheetId', 'range', 'values'],
+        },
+      },
+    },
+  ],
+};
+
+const AppendSpreadsheetRows = async (params: any, state: ChatState) => {
+  const sheetsService = sheetsServiceFrom(state);
+  if (!sheetsService) return fail('AppendSpreadsheetRows', params, 'Sheets Service not available');
+  try {
+    const result = await sheetsService.appendValues(
+      String(state.context.user?._id),
+      params.spreadsheetId,
+      params.range,
+      params.rows,
+    );
+    const data = {
+      tableRange: result?.tableRange ?? null,
+      updatedRange: result?.updates?.updatedRange,
+      updatedRows: result?.updates?.updatedRows ?? 0,
+      updatedCells: result?.updates?.updatedCells ?? 0,
+    };
+    return ok('AppendSpreadsheetRows', params, data, `Added ${data.updatedRows} row(s) at ${data.updatedRange}.`);
+  } catch (error) {
+    return failFrom('AppendSpreadsheetRows', params, error);
+  }
+};
+
+const AppendSpreadsheetRowsMacro: MacroComponentDefinition<typeof AppendSpreadsheetRows> = {
+  nameSpace: GOOGLE_NS,
+  name: 'AppendSpreadsheetRows',
+  version: GOOGLE_VERSION,
+  component: AppendSpreadsheetRows,
+  description: 'Add rows after the data in a Google Sheets table',
+  alias: 'AppendSpreadsheetRows',
+  runat: 'server',
+  icon: 'playlist_add',
+  roles: ROLE_SET,
+  tags: ['google', 'sheets', 'spreadsheet', 'append', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'AppendSpreadsheetRows',
+        icon: 'playlist_add',
+        description:
+          'Add rows after the last row of a table in a Google Sheet. Google finds the table in the range and inserts the new rows below it, so nothing is overwritten. Returns { tableRange, updatedRange, updatedRows, updatedCells }.',
+        parameters: {
+          type: 'object',
+          properties: {
+            spreadsheetId: SPREADSHEET_ID_PARAM,
+            range: { type: 'string', description: `The table to add to, e.g. "Sheet1" or "Sheet1!A:D". ${A1_RANGE_NOTE}` },
+            rows: { ...SHEET_ROWS_PARAM, description: `Rows to add, in the table's column order. ${SHEET_ROWS_PARAM.description}` },
+          },
+          required: ['spreadsheetId', 'range', 'rows'],
+        },
+      },
+    },
+  ],
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
-// CreateGoogleDoc
+// Google Docs
+//
+// ReadGoogleDoc only reads, so it runs without asking. The write tools are not
+// safe for auto-execution, so approval modes ask the user first. Text is
+// written as plain text: markdown marks are not turned into formatting.
 // ─────────────────────────────────────────────────────────────────────────────
+const docsServiceFrom = (state: ChatState) =>
+  state?.context?.getService('google.DocsService@1.0.0') as any;
+
+const DOCUMENT_ID_PARAM = {
+  type: 'string',
+  description: 'Document ID: the part after /document/d/ in its link. Use SearchDrive to find it by name.',
+};
+
+const ReadGoogleDoc = async (params: any, state: ChatState) => {
+  const docsService = docsServiceFrom(state);
+  if (!docsService) return fail('ReadGoogleDoc', params, 'Docs Service not available');
+  try {
+    const data = await docsService.getDocumentContent(String(state.context.user?._id), params.documentId);
+    const message = data?.truncated
+      ? `The document is long: only the first ${data.text.length} of ${data.length} characters are included.`
+      : undefined;
+    return ok('ReadGoogleDoc', params, data, message);
+  } catch (error) {
+    return failFrom('ReadGoogleDoc', params, error);
+  }
+};
+
+const ReadGoogleDocMacro: MacroComponentDefinition<typeof ReadGoogleDoc> = {
+  nameSpace: GOOGLE_NS,
+  name: 'ReadGoogleDoc',
+  version: GOOGLE_VERSION,
+  component: ReadGoogleDoc,
+  description: 'Read the text of a Google Docs document',
+  alias: 'ReadGoogleDoc',
+  runat: 'server',
+  icon: 'article',
+  roles: ROLE_SET,
+  tags: ['google', 'docs', 'document', 'read'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: true,
+      function: {
+        name: 'ReadGoogleDoc',
+        icon: 'article',
+        description:
+          `Read a Google Docs document as text. Returns { documentId, title, url, text, length, truncated }. text has one line per paragraph; headings start with #, list items with "- ", and table rows join their cells with " | ". Only the first ${DEFAULT_DOC_TEXT_LIMIT} characters are returned.`,
+        parameters: {
+          type: 'object',
+          properties: { documentId: DOCUMENT_ID_PARAM },
+          required: ['documentId'],
+        },
+      },
+    },
+  ],
+};
+
 const CreateGoogleDoc = async (params: any, state: ChatState) => {
-  const { context } = state;
-  const docsService = context?.getService('google.DocsService@1.0.0') as any;
+  const docsService = docsServiceFrom(state);
   if (!docsService) return fail('CreateGoogleDoc', params, 'Docs Service not available');
   try {
-    const data = await docsService.createDocument(
-      String(context.user?._id),
-      params.title,
-      params.folderId,
-    );
-    return ok('CreateGoogleDoc', params, data, 'Document created');
+    const doc = await docsService.createDocument(String(state.context.user?._id), params.title, {
+      folderId: params.folderId || undefined,
+      content: typeof params.content === 'string' ? params.content : undefined,
+    });
+    const data = {
+      documentId: doc?.documentId,
+      title: doc?.title ?? params.title,
+      url: doc?.documentId ? documentUrl(doc.documentId) : undefined,
+    };
+    return ok('CreateGoogleDoc', params, data, `Document created: ${data.url}`);
   } catch (error) {
     return failFrom('CreateGoogleDoc', params, error);
   }
@@ -655,17 +962,130 @@ const CreateDocMacro: MacroComponentDefinition<typeof CreateGoogleDoc> = {
     {
       type: 'function',
       roles: ROLE_SET,
+      safeForAutoExecution: false,
       function: {
         name: 'CreateGoogleDoc',
         icon: 'description',
-        description: 'Create a new Google Docs document, optionally in a Drive folder.',
+        description:
+          'Create a new Google Docs document, optionally with text and in a Drive folder. Returns { documentId, title, url }.',
         parameters: {
           type: 'object',
           properties: {
             title: { type: 'string', description: 'Document title' },
-            folderId: { type: 'string', description: 'Drive folder ID to create the doc in' },
+            content: {
+              type: 'string',
+              description: 'Plain text for the document. Separate paragraphs with new lines; markdown is not turned into formatting.',
+            },
+            folderId: {
+              type: 'string',
+              description: 'Drive folder ID to create the doc in. Needs the drive service as well as docs.',
+            },
           },
           required: ['title'],
+        },
+      },
+    },
+  ],
+};
+
+const AppendToGoogleDoc = async (params: any, state: ChatState) => {
+  const docsService = docsServiceFrom(state);
+  if (!docsService) return fail('AppendToGoogleDoc', params, 'Docs Service not available');
+  try {
+    const data = await docsService.appendText(String(state.context.user?._id), params.documentId, params.text);
+    return ok('AppendToGoogleDoc', params, data, 'Text added at the end of the document');
+  } catch (error) {
+    return failFrom('AppendToGoogleDoc', params, error);
+  }
+};
+
+const AppendToGoogleDocMacro: MacroComponentDefinition<typeof AppendToGoogleDoc> = {
+  nameSpace: GOOGLE_NS,
+  name: 'AppendToGoogleDoc',
+  version: GOOGLE_VERSION,
+  component: AppendToGoogleDoc,
+  description: 'Add text at the end of a Google Docs document',
+  alias: 'AppendToGoogleDoc',
+  runat: 'server',
+  icon: 'post_add',
+  roles: ROLE_SET,
+  tags: ['google', 'docs', 'document', 'append', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'AppendToGoogleDoc',
+        icon: 'post_add',
+        description:
+          'Add plain text at the end of a Google Docs document. It starts on a new paragraph when the last paragraph already has text. Returns { documentId, newParagraph }.',
+        parameters: {
+          type: 'object',
+          properties: {
+            documentId: DOCUMENT_ID_PARAM,
+            text: {
+              type: 'string',
+              description: 'Text to add. Separate paragraphs with new lines; markdown is not turned into formatting.',
+            },
+          },
+          required: ['documentId', 'text'],
+        },
+      },
+    },
+  ],
+};
+
+const ReplaceGoogleDocText = async (params: any, state: ChatState) => {
+  const docsService = docsServiceFrom(state);
+  if (!docsService) return fail('ReplaceGoogleDocText', params, 'Docs Service not available');
+  try {
+    const occurrencesChanged = await docsService.replaceText(
+      String(state.context.user?._id),
+      params.documentId,
+      params.findText,
+      params.replaceText,
+      { matchCase: params.matchCase === true },
+    );
+    const message = occurrencesChanged === 0
+      ? 'No text matched, so nothing was changed.'
+      : `Replaced ${occurrencesChanged} occurrence(s).`;
+    return ok('ReplaceGoogleDocText', params, { occurrencesChanged }, message);
+  } catch (error) {
+    return failFrom('ReplaceGoogleDocText', params, error);
+  }
+};
+
+const ReplaceGoogleDocTextMacro: MacroComponentDefinition<typeof ReplaceGoogleDocText> = {
+  nameSpace: GOOGLE_NS,
+  name: 'ReplaceGoogleDocText',
+  version: GOOGLE_VERSION,
+  component: ReplaceGoogleDocText,
+  description: 'Replace text in a Google Docs document',
+  alias: 'ReplaceGoogleDocText',
+  runat: 'server',
+  icon: 'find_replace',
+  roles: ROLE_SET,
+  tags: ['google', 'docs', 'document', 'replace', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'ReplaceGoogleDocText',
+        icon: 'find_replace',
+        description:
+          'Replace every occurrence of a piece of text in a Google Docs document, including in tables. Returns { occurrencesChanged }.',
+        parameters: {
+          type: 'object',
+          properties: {
+            documentId: DOCUMENT_ID_PARAM,
+            findText: { type: 'string', description: 'Text to find. Must not be empty.' },
+            replaceText: { type: 'string', description: 'Replacement text. An empty string deletes the matches.' },
+            matchCase: { type: 'boolean', description: 'Match upper and lower case exactly. Defaults to false.' },
+          },
+          required: ['documentId', 'findText', 'replaceText'],
         },
       },
     },
@@ -1075,8 +1495,15 @@ export const GOOGLE_MACROS: MacroComponentDefinition<unknown>[] = [
   CreateEventMacro,
   ListEventsMacro,
   SearchDriveMacro,
+  GetSpreadsheetInfoMacro,
   ReadSheetMacro,
+  CreateSpreadsheetMacro,
+  WriteSpreadsheetRangeMacro,
+  AppendSpreadsheetRowsMacro,
+  ReadGoogleDocMacro,
   CreateDocMacro,
+  AppendToGoogleDocMacro,
+  ReplaceGoogleDocTextMacro,
   ReadPresentationMacro,
   CreatePresentationMacro,
   AddSlideMacro,
@@ -1103,8 +1530,15 @@ export {
   CreateEventMacro,
   ListEventsMacro,
   SearchDriveMacro,
+  GetSpreadsheetInfoMacro,
   ReadSheetMacro,
+  CreateSpreadsheetMacro,
+  WriteSpreadsheetRangeMacro,
+  AppendSpreadsheetRowsMacro,
+  ReadGoogleDocMacro,
   CreateDocMacro,
+  AppendToGoogleDocMacro,
+  ReplaceGoogleDocTextMacro,
   ReadPresentationMacro,
   CreatePresentationMacro,
   AddSlideMacro,

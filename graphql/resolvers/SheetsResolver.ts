@@ -53,10 +53,15 @@ class SheetsResolver {
   @mutation('spreadsheetCreate')
   async createSpreadsheet(
     _obj: any,
-    params: { title: string; folderId?: string },
+    params: { title: string; folderId?: string | null; sheetTitles?: string[] | null },
     context: Reactory.Server.IReactoryContext,
   ) {
-    return this.getService(context).createSpreadsheet(String(context.user._id), params.title);
+    return this.getService(context).createSpreadsheet(
+      String(context.user._id),
+      params.title,
+      params.sheetTitles ?? [],
+      { folderId: params.folderId || undefined },
+    );
   }
 
   @roles(['USER'], 'args.context')

@@ -76,3 +76,30 @@ export interface IBatchUpdateResponse {
   totalUpdatedSheets?: number;
   responses?: ISheetUpdateResponse[];
 }
+
+export interface ISpreadsheetCreateOptions {
+  /** Drive folder to create the spreadsheet in. Needs Drive access. */
+  folderId?: string;
+}
+
+export interface ISpreadsheetSheetSummary {
+  sheetId: number | null;
+  title: string;
+  index: number | null;
+  sheetType: string | null;
+  hidden: boolean;
+  rowCount: number | null;
+  columnCount: number | null;
+  frozenRowCount: number;
+}
+
+/** What a spreadsheet holds: its sheets (tabs) and their sizes, and its named ranges. */
+export interface ISpreadsheetSummary {
+  spreadsheetId: string;
+  title: string | null;
+  url: string;
+  locale: string | null;
+  timeZone: string | null;
+  sheets: ISpreadsheetSheetSummary[];
+  namedRanges: string[];
+}

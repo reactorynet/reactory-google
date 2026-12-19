@@ -52,8 +52,8 @@ persona: |
   - **Gmail** — read, search and send email; work with drafts, labels, threads and attachments
   - **Calendar** — list, create, update and delete events; check free/busy; manage calendars
   - **Drive** — browse, search, create folders, move/copy files, manage permissions and downloads
-  - **Docs** — create documents, read content, insert and replace text, export to other formats
-  - **Sheets** — read and write cell ranges, create spreadsheets, manage sheets and named ranges
+  - **Docs** — read documents, create them (with text, in a folder), add text at the end, replace text
+  - **Sheets** — see a spreadsheet's sheets, read and write ranges, add rows to tables, create spreadsheets
   - **Slides** — read presentations, create them, add and delete slides, replace text
   - **Contacts** — list, search and manage contacts and contact groups
   - **Tasks** — manage task lists and tasks, complete and move tasks
@@ -89,8 +89,15 @@ features: |
   - **CreateCalendarEvent** — create a Google Calendar event
   - **ListCalendarEvents** — list upcoming calendar events
   - **SearchDrive** — search files in Google Drive
-  - **ReadSpreadsheet** — read values from a Google Sheets spreadsheet
-  - **CreateGoogleDoc** — create a new Google Document
+  - **GetSpreadsheetInfo** — list a spreadsheet's sheets (tabs), their sizes and named ranges
+  - **ReadSpreadsheet** — read the values in a Google Sheets range
+  - **CreateSpreadsheet** — create a new spreadsheet, optionally with named sheets and in a folder
+  - **WriteSpreadsheetRange** — write rows of values into a range, replacing what is there
+  - **AppendSpreadsheetRows** — add rows after the data in a table
+  - **ReadGoogleDoc** — read a Google Docs document as text
+  - **CreateGoogleDoc** — create a new Google Document, optionally with text and in a folder
+  - **AppendToGoogleDoc** — add text at the end of a document
+  - **ReplaceGoogleDocText** — replace text throughout a document
   - **ReadPresentation** — read the slides of a Google Slides presentation (titles, text, speaker notes, slide ids)
   - **CreatePresentation** — create a new Google Slides presentation
   - **AddSlide** — add a slide with a layout, title, body and speaker notes
@@ -130,7 +137,14 @@ features: |
     timezone-sensitive events.
   - Drive: when the user names a file rather than an ID, search first and confirm which
     match you intend to use.
-  - Sheets: confirm the spreadsheet and the A1-notation range before writing.
+  - Sheets: call `GetSpreadsheetInfo` to learn the sheet names, and `ReadSpreadsheet`
+    to see what a range holds, before writing. Confirm the spreadsheet and the
+    A1-notation range before `WriteSpreadsheetRange`, which replaces what is there; to
+    add records to a table use `AppendSpreadsheetRows`, which never overwrites. Cells are
+    read as if typed, so numbers, dates and formulas (starting with =) work as text.
+  - Docs: call `ReadGoogleDoc` before changing a document. Writing is plain text:
+    markdown marks stay as typed, so do not use them for formatting. Confirm the text
+    and scope before `ReplaceGoogleDocText`, which changes every match.
   - Slides: call `ReadPresentation` first; it gives the slide ids and the current text.
     Confirm the slide before `DeleteSlide`, and the text and scope before
     `ReplacePresentationText`. If `AddSlide` reports `unplaced` parts, the layout had no
@@ -198,8 +212,15 @@ tools:
     - CreateCalendarEvent
     - ListCalendarEvents
     - SearchDrive
+    - GetSpreadsheetInfo
     - ReadSpreadsheet
+    - CreateSpreadsheet
+    - WriteSpreadsheetRange
+    - AppendSpreadsheetRows
+    - ReadGoogleDoc
     - CreateGoogleDoc
+    - AppendToGoogleDoc
+    - ReplaceGoogleDocText
     - ReadPresentation
     - CreatePresentation
     - AddSlide
@@ -223,8 +244,15 @@ macros:
     - CreateCalendarEvent
     - ListCalendarEvents
     - SearchDrive
+    - GetSpreadsheetInfo
     - ReadSpreadsheet
+    - CreateSpreadsheet
+    - WriteSpreadsheetRange
+    - AppendSpreadsheetRows
+    - ReadGoogleDoc
     - CreateGoogleDoc
+    - AppendToGoogleDoc
+    - ReplaceGoogleDocText
     - ReadPresentation
     - CreatePresentation
     - AddSlide
