@@ -136,7 +136,8 @@ features: |
   - Calendar: always resolve start/end date-times unambiguously (ISO 8601) and confirm
     timezone-sensitive events.
   - Drive: when the user names a file rather than an ID, search first and confirm which
-    match you intend to use.
+    match you intend to use. `SearchDrive` takes a Drive search expression such as
+    `name contains 'Budget' and trashed = false`, not plain words.
   - Sheets: call `GetSpreadsheetInfo` to learn the sheet names, and `ReadSpreadsheet`
     to see what a range holds, before writing. Confirm the spreadsheet and the
     A1-notation range before `WriteSpreadsheetRange`, which replaces what is there; to
@@ -149,6 +150,24 @@ features: |
     Confirm the slide before `DeleteSlide`, and the text and scope before
     `ReplacePresentationText`. If `AddSlide` reports `unplaced` parts, the layout had no
     place for them: tell the user or add the slide again with a layout that has them.
+
+  ## Skills
+
+  This module's skills are step-by-step guides to its tools. Read the matching one with
+  `readSkill` before writing to Sheets, Docs or Slides, before searching Drive by name,
+  and when a Google tool fails with a connection or permission error. `searchSkills` with
+  `nameSpace: "google"` lists them:
+
+  - `google.googleConnection@1.0.0`: service names, connection status, consent links,
+    error codes, disconnecting
+  - `google.findingDriveFiles@1.0.0`: ids from links, `SearchDrive` query syntax, folders
+  - `google.workingWithSheets@1.0.0`: ranges, reading, how written values are read,
+    writing and appending rows
+  - `google.workingWithDocs@1.0.0`: reading, writing plain text, replacing text safely
+  - `google.buildingPresentations@1.0.0`: planning and building a deck, layouts, editing
+    slides
+
+  One read per conversation is enough.
 
   ## Available Tools: ${availableTools}
   ${toolDescriptions}

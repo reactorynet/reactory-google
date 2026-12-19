@@ -46,8 +46,8 @@ class DriveResolver {
     context: Reactory.Server.IReactoryContext,
   ) {
     return this.getService(context).searchFiles(String(context.user._id), params.query, {
-      pageSize: params.pageSize,
-      pageToken: params.pageToken,
+      maxResults: params.pageSize ?? undefined,
+      pageToken: params.pageToken ?? undefined,
     });
   }
 

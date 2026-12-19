@@ -61,6 +61,7 @@ function buildSystemPrompt(): string {
 - If the user's Google account is not connected, guide them to connect it first
 - Format dates and times clearly for the user's timezone when possible
 - Privacy: Never expose tokens, credentials, or sensitive authentication data
+- Skills: before writing to Sheets, Docs or Slides, searching Drive by name, or handling a connection error, read the matching guide (searchSkills with nameSpace "google", then readSkill)
 
 ## Available Macros
 You have access to the following macros:
