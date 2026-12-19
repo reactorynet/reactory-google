@@ -26,7 +26,7 @@ class AuthResolver {
   @query('googleAuthUrl')
   async getAuthUrl(
     _obj: any,
-    params: { scopes?: string[] },
+    params: { scopes?: string[]; returnTo?: string },
     context: Reactory.Server.IReactoryContext,
   ) {
     const authService = context.getService('google.GoogleAuthService@1.0.0') as any;
@@ -34,6 +34,7 @@ class AuthResolver {
     const url = await authService.getAuthorizationUrl(
       String(context.user._id),
       params.scopes || [],
+      { returnTo: params.returnTo },
     );
     return { url };
   }
@@ -52,10 +53,27 @@ class AuthResolver {
   }
 
   @roles(['USER'], 'args.context')
+  @mutation('googleDisconnectAccount')
+  async disconnectAccount(
+    _obj: any,
+    _params: Record<string, unknown>,
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    const authService = context.getService('google.GoogleAuthService@1.0.0') as any;
+    if (!authService) throw new Error('Google Auth Service not available');
+    const result = await authService.revokeAccess(String(context.user._id));
+    return {
+      removed: result?.removed === true,
+      revokedAtGoogle: result?.revokedAtGoogle === true,
+      googleEmail: result?.googleEmail || null,
+    };
+  }
+
+  @roles(['USER'], 'args.context')
   @mutation('googleRequestScopes')
   async requestScopes(
     _obj: any,
-    params: { scopes: string[] },
+    params: { scopes: string[]; returnTo?: string },
     context: Reactory.Server.IReactoryContext,
   ) {
     const authService = context.getService('google.GoogleAuthService@1.0.0') as any;
@@ -63,6 +81,7 @@ class AuthResolver {
     const url = await authService.requestAdditionalScopes(
       String(context.user._id),
       params.scopes,
+      { returnTo: params.returnTo },
     );
     return { url };
   }

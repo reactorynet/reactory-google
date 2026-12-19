@@ -1,11 +1,27 @@
 import express, { Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import logger from '@reactory/server-core/logging';
+import { buildReturnUrl } from '../utils/return-path';
 
 const router = express.Router();
 
 /**
- * GET /api/google/auth/url?scopes=gmail,calendar
- * Generate Google OAuth authorization URL for the current user.
+ * The OAuth callback is public (Google's redirect carries no session), and
+ * each call reads the OAuth state from Redis and may exchange a code with
+ * Google. A person retrying consent stays well under this limit.
+ */
+const callbackLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: 'Too many Google sign-in attempts; try again in a few minutes.',
+});
+
+/**
+ * GET /google/auth/url?scopes=gmail,calendar&returnTo=/profile
+ * Generate Google OAuth authorization URL for the current user. `returnTo` is
+ * the client page the callback returns to (a path on the client application).
  */
 router.get('/url', async (req: Request, res: Response) => {
   try {
@@ -23,10 +39,13 @@ router.get('/url', async (req: Request, res: Response) => {
       ? String(req.query.scopes).split(',').map((s) => s.trim())
       : [];
 
-    const url = await authService.getAuthorizationUrl(String(context.user._id), services);
+    const returnTo = req.query.returnTo ? String(req.query.returnTo) : undefined;
+    const url = await authService.getAuthorizationUrl(String(context.user._id), services, {
+      returnTo,
+    });
     return res.json({ url });
   } catch (err: any) {
-    if (err?.code === 'GOOGLE_UNKNOWN_SCOPE') {
+    if (err?.code === 'GOOGLE_UNKNOWN_SCOPE' || err?.code === 'GOOGLE_INVALID_RETURN_PATH') {
       return res.status(400).json({ error: err.message, code: err.code });
     }
     logger.error('Error generating Google auth URL:', err);
@@ -35,10 +54,16 @@ router.get('/url', async (req: Request, res: Response) => {
 });
 
 /**
- * GET /api/google/auth/callback?code=xxx&state=yyy
+ * GET /google/auth/callback?code=xxx&state=yyy
  * Handle Google OAuth callback.
+ *
+ * When the consent was started with a `returnTo` page, the user goes back to
+ * that page on the client application with `google=connected`, or
+ * `google=error&reason=...`. Otherwise the GOOGLE_AUTH_SUCCESS_REDIRECT and
+ * GOOGLE_AUTH_FAILURE_REDIRECT URLs apply, then the application's root. Google
+ * sends `error=access_denied` (and no code) when the user cancels consent.
  */
-router.get('/callback', async (req: Request, res: Response) => {
+router.get('/callback', callbackLimiter, async (req: Request, res: Response) => {
   // Default to the CLIENT application (not the API host): a bare relative path
   // would resolve against this server (e.g. http://localhost:4000/dashboard),
   // which is the API, not the UI. REACTORY_APPLICATION_URL is the browser app.
@@ -48,6 +73,18 @@ router.get('/callback', async (req: Request, res: Response) => {
   const failureRedirect =
     process.env.GOOGLE_AUTH_FAILURE_REDIRECT || `${appUrl}/?google=error`;
 
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = typeof req.query.state === 'string' ? req.query.state : '';
+  const googleError = typeof req.query.error === 'string' ? req.query.error : '';
+
+  let returnPath: string | undefined;
+  const fail = (reason: string) =>
+    res.redirect(
+      returnPath
+        ? buildReturnUrl(appUrl, returnPath, { google: 'error', reason })
+        : `${failureRedirect}&reason=${encodeURIComponent(reason)}`,
+    );
+
   try {
     const context = (req as any).context;
     const authService = context?.getService('google.GoogleAuthService@1.0.0');
@@ -55,16 +92,23 @@ router.get('/callback', async (req: Request, res: Response) => {
       return res.redirect(failureRedirect);
     }
 
-    const { code, state } = req.query;
-    if (!code || !state) {
-      return res.redirect(failureRedirect + '&reason=missing_params');
+    // Read before the state is used up, so failures go back to the same page.
+    if (state && typeof authService.getAuthStateReturnPath === 'function') {
+      returnPath = await authService.getAuthStateReturnPath(state);
     }
 
-    await authService.handleAuthCallback(String(code), String(state));
-    return res.redirect(successRedirect);
+    if (googleError) return fail(googleError);
+    if (!code || !state) return fail('missing_params');
+
+    await authService.handleAuthCallback(code, state);
+    return res.redirect(
+      returnPath
+        ? buildReturnUrl(appUrl, returnPath, { google: 'connected' })
+        : successRedirect,
+    );
   } catch (err: any) {
     logger.error('Error handling Google auth callback:', err);
-    return res.redirect(`${failureRedirect}&reason=${encodeURIComponent(err.message)}`);
+    return fail(err?.message || 'unknown_error');
   }
 });
 

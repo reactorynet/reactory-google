@@ -1,5 +1,13 @@
 import Reactory from '@reactorynet/reactory-core';
 
+/**
+ * Read-only summary of the user's Google connection. The interactive screen
+ * (pick services, connect, reconnect, disconnect) is the client component
+ * `google.GoogleConnectionPanel@1.0.0`.
+ *
+ * `resultMap` is keyed by GoogleConnection's own properties: the data manager
+ * applies it to the object under `googleConnectionStatus`.
+ */
 const GoogleAccountConnectionForm: Reactory.Forms.IReactoryForm = {
   id: 'google.GoogleAccountConnectionForm@1.0.0',
   nameSpace: 'google',
@@ -12,6 +20,7 @@ const GoogleAccountConnectionForm: Reactory.Forms.IReactoryForm = {
     title: 'Google Account',
     properties: {
       connectionStatus: { type: 'string', title: 'Connection Status' },
+      needsReconnect: { type: 'boolean', title: 'Needs Reconnecting' },
       email: { type: 'string', title: 'Email Address' },
       connectedAt: { type: 'string', title: 'Connected At' },
       grantedScopes: { type: 'array', title: 'Granted Scopes', items: { type: 'string' } },
@@ -21,6 +30,7 @@ const GoogleAccountConnectionForm: Reactory.Forms.IReactoryForm = {
   registerAsComponent: true,
   uiSchema: {
     connectionStatus: { 'ui:widget': 'label' },
+    needsReconnect: { 'ui:widget': 'label' },
     email: { 'ui:widget': 'label' },
     connectedAt: { 'ui:widget': 'label' },
     grantedScopes: { 'ui:widget': 'tags' },
@@ -30,11 +40,17 @@ const GoogleAccountConnectionForm: Reactory.Forms.IReactoryForm = {
       name: 'googleConnectionStatus',
       text: `query GoogleConnectionStatus {
         googleConnectionStatus {
-          status email connectedAt grantedScopes
+          status needsReconnect email connectedAt grantedScopes
         }
       }`,
       variables: {},
-      resultMap: {},
+      resultMap: {
+        status: 'connectionStatus',
+        needsReconnect: 'needsReconnect',
+        email: 'email',
+        connectedAt: 'connectedAt',
+        grantedScopes: 'grantedScopes',
+      },
       new: {},
       edit: {},
       delete: {},
