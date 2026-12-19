@@ -3,6 +3,22 @@
  */
 
 /**
+ * Whether a token-refresh error means Google no longer honours the stored
+ * grant, so only a new consent can fix it. Google answers `invalid_grant` when
+ * the user removed the app, the refresh token expired (unused for six months,
+ * or seven days for an app still in testing) or was superseded, or a password
+ * change revoked it. Network faults, 5xx answers and client misconfiguration
+ * (`invalid_client`, `unauthorized_client`) return false: they are not the
+ * user's to fix.
+ */
+export function isGrantRejected(error: any): boolean {
+  if (!error) return false;
+  const code = error?.response?.data?.error ?? error?.code;
+  if (code === 'invalid_grant') return true;
+  return typeof error?.message === 'string' && /\binvalid_grant\b/.test(error.message);
+}
+
+/**
  * Map a Google API error to a structured error with appropriate HTTP status code.
  */
 export function mapGoogleApiError(error: any): Error {

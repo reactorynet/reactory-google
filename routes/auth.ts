@@ -26,6 +26,9 @@ router.get('/url', async (req: Request, res: Response) => {
     const url = await authService.getAuthorizationUrl(String(context.user._id), services);
     return res.json({ url });
   } catch (err: any) {
+    if (err?.code === 'GOOGLE_UNKNOWN_SCOPE') {
+      return res.status(400).json({ error: err.message, code: err.code });
+    }
     logger.error('Error generating Google auth URL:', err);
     return res.status(500).json({ error: err.message });
   }
@@ -98,8 +101,10 @@ router.post('/disconnect', async (req: Request, res: Response) => {
 });
 
 /**
- * GET /api/google/auth/status
- * Get Google connection status for the current user.
+ * GET /google/auth/status?services=gmail,drive&verify=true
+ * Get Google connection status for the current user. `services` reports
+ * PARTIAL_ACCESS when their scopes are missing; `verify=true` refreshes a due
+ * access token first, so a grant Google rejects shows as TOKEN_EXPIRED.
  */
 router.get('/status', async (req: Request, res: Response) => {
   try {
@@ -113,9 +118,18 @@ router.get('/status', async (req: Request, res: Response) => {
       return res.status(503).json({ error: 'Google Auth Service not available' });
     }
 
-    const status = await authService.getConnectionStatus(String(context.user._id));
+    const services = req.query.services
+      ? String(req.query.services).split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const status = await authService.getConnectionStatus(String(context.user._id), {
+      services,
+      verify: String(req.query.verify) === 'true',
+    });
     return res.json(status);
   } catch (err: any) {
+    if (err?.code === 'GOOGLE_UNKNOWN_SCOPE') {
+      return res.status(400).json({ error: err.message, code: err.code });
+    }
     logger.error('Error getting Google auth status:', err);
     return res.status(500).json({ error: err.message });
   }

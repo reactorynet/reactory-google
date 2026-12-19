@@ -9,6 +9,7 @@ import { GoogleSyncState } from '../models/GoogleSyncState';
 import {
   GoogleConnectionStatus,
   IGoogleConnection,
+  IGoogleConnectionStatusOptions,
   IGoogleDisconnectResult,
 } from '../types/google.types';
 import {
@@ -16,7 +17,12 @@ import {
   decryptToken,
   generateEncryptionSalt,
 } from '../utils/token-encryption';
-import { getDefaultScopes, getScopesForServices } from '../utils/scope-helpers';
+import {
+  getMissingScopes,
+  getServiceAccess,
+  resolveRequestedScopes,
+} from '../utils/scope-helpers';
+import { isGrantRejected } from '../utils/error-mapper';
 
 const AUTH_CACHE_TTL_SECONDS = 300; // 5 minutes
 const STATE_CACHE_TTL_SECONDS = 600; // 10 minutes
@@ -99,13 +105,19 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   }
 
   /**
-   * Generate a Google OAuth authorization URL for the given user and scopes.
+   * Generate a Google OAuth authorization URL for the given user.
+   *
+   * `services` are service keys (gmail, calendar, drive, docs, sheets,
+   * contacts, tasks and their `_readonly` variants) or the scope URLs they
+   * contain; see resolveRequestedScopes. An unknown entry throws
+   * GOOGLE_UNKNOWN_SCOPE. An empty list asks for the profile scopes only.
    */
   async getAuthorizationUrl(userId: string, services: string[] = []): Promise<string> {
-    const scopes = services.length > 0
-      ? getScopesForServices(services)
-      : getDefaultScopes();
+    return this.buildAuthorizationUrl(userId, resolveRequestedScopes(services));
+  }
 
+  /** Mint the consent URL for scope URLs that have already been resolved. */
+  private async buildAuthorizationUrl(userId: string, scopes: string[]): Promise<string> {
     const nonce = crypto.randomBytes(16).toString('hex');
     const stateData = JSON.stringify({ userId, scopes, nonce });
     const stateKey = crypto.createHash('sha256').update(stateData).digest('hex').substring(0, 32);
@@ -183,10 +195,11 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
           connectedAt: new Date(),
           lastRefreshedAt: new Date(),
         },
-        // Clear a revocation left by an older disconnect, which kept the record.
-        // It has to be an explicit $unset: Mongoose drops `revokedAt: undefined`
-        // from an update, so the record stayed REVOKED after reconnecting.
-        $unset: { revokedAt: 1 },
+        // Clear a revocation left by an older disconnect, which kept the record,
+        // and a refresh Google rejected: this consent replaces both. It has to
+        // be an explicit $unset: Mongoose drops `field: undefined` from an
+        // update, so the record kept its old state after reconnecting.
+        $unset: { revokedAt: 1, refreshFailedAt: 1, refreshFailureReason: 1 },
       },
       { upsert: true, new: true }
     );
@@ -201,6 +214,12 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
 
   /**
    * Refresh the access token for a user.
+   *
+   * When Google rejects the refresh token (`invalid_grant`), the record is
+   * marked with `refreshFailedAt` and GOOGLE_RECONNECT_REQUIRED is thrown; from
+   * then on the record is not used until the user reconnects, so tool calls
+   * fail fast instead of asking Google again. Other failures are thrown as they
+   * are and mark nothing.
    */
   async refreshAccessToken(userId: string): Promise<any> {
     const tokenRecord = await GoogleToken.findOne({ userId });
@@ -209,6 +228,9 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     }
     if (tokenRecord.revokedAt) {
       throw this.revokedError(userId);
+    }
+    if (tokenRecord.refreshFailedAt) {
+      throw this.reconnectError(userId, tokenRecord.refreshFailureReason);
     }
 
     const key = this.encryptionKey;
@@ -225,7 +247,14 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     });
     client.setCredentials({ refresh_token: refreshToken });
 
-    const { credentials } = await client.refreshAccessToken();
+    let credentials: any;
+    try {
+      ({ credentials } = await client.refreshAccessToken());
+    } catch (err) {
+      if (!isGrantRejected(err)) throw err;
+      await this.recordRejectedRefresh(userId, tokenRecord, 'invalid_grant');
+      throw this.reconnectError(userId, 'invalid_grant');
+    }
 
     if (!credentials.access_token) {
       throw new Error('Token refresh did not return a new access token');
@@ -286,6 +315,9 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
     if (tokenRecord.revokedAt) {
       throw this.revokedError(userId);
     }
+    if (tokenRecord.refreshFailedAt) {
+      throw this.reconnectError(userId, tokenRecord.refreshFailureReason);
+    }
 
     const key = this.encryptionKey;
     const now = new Date();
@@ -321,12 +353,13 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   }
 
   /**
-   * Check if a user has a valid (non-revoked, non-expired) Google token.
+   * Check if a user has a usable Google token: stored, not revoked, and not
+   * rejected by Google on refresh. Does not call Google.
    */
   async hasValidToken(userId: string): Promise<boolean> {
     try {
       const tokenRecord = await GoogleToken.findOne({ userId });
-      if (!tokenRecord || tokenRecord.revokedAt) return false;
+      if (!tokenRecord || tokenRecord.revokedAt || tokenRecord.refreshFailedAt) return false;
       return true;
     } catch {
       return false;
@@ -343,8 +376,41 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
 
   /**
    * Get the current connection status for a user.
+   *
+   * - DISCONNECTED: nothing stored.
+   * - CONNECTED: stored and usable. An access token past its hour is still
+   *   CONNECTED: the next call refreshes it.
+   * - TOKEN_EXPIRED: Google rejected the refresh token; the user must
+   *   reconnect (`needsReconnect`, `reconnectReason`).
+   * - REVOKED: a record left by an older disconnect; the user must reconnect.
+   * - PARTIAL_ACCESS: usable, but missing scopes that `options.services` needs
+   *   (`missingScopes`).
+   *
+   * Without `verify` this reads only the database, so a connection whose grant
+   * was removed at Google reads CONNECTED until a refresh is tried. With
+   * `verify`, an access token due for refresh is refreshed first, which
+   * records a rejection.
    */
-  async getConnectionStatus(userId: string): Promise<IGoogleConnection> {
+  async getConnectionStatus(
+    userId: string,
+    options: IGoogleConnectionStatusOptions = {},
+  ): Promise<IGoogleConnection> {
+    // Resolve first: an unknown service name is the caller's error, not a status.
+    const requiredScopes = options.services?.length
+      ? resolveRequestedScopes(options.services, { includeProfile: false })
+      : [];
+
+    if (options.verify) {
+      try {
+        await this.getToken(userId);
+      } catch (err) {
+        // A rejected grant is recorded on the record by refreshAccessToken and
+        // read below; anything else (no record, network) leaves the status as
+        // the database has it.
+        logger.debug(`Google connection check for ${userId} failed:`, err);
+      }
+    }
+
     const tokenRecord = await GoogleToken.findOne({ userId });
 
     if (!tokenRecord) {
@@ -352,43 +418,82 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
         userId,
         status: GoogleConnectionStatus.DISCONNECTED,
         grantedScopes: [],
+        needsReconnect: false,
+        missingScopes: requiredScopes,
+        services: getServiceAccess([]),
       };
     }
+
+    const grantedScopes: string[] = tokenRecord.grantedScopes || [];
+    const base = {
+      userId,
+      googleEmail: tokenRecord.googleEmail,
+      grantedScopes,
+      connectedAt: tokenRecord.connectedAt,
+      lastRefreshedAt: tokenRecord.lastRefreshedAt,
+      expiresAt: tokenRecord.accessTokenExpiry,
+      missingScopes: getMissingScopes(grantedScopes, requiredScopes),
+      services: getServiceAccess(grantedScopes),
+    };
 
     if (tokenRecord.revokedAt) {
       return {
-        userId,
-        googleEmail: tokenRecord.googleEmail,
+        ...base,
         status: GoogleConnectionStatus.REVOKED,
-        grantedScopes: tokenRecord.grantedScopes,
-        connectedAt: tokenRecord.connectedAt,
-        expiresAt: tokenRecord.accessTokenExpiry,
+        needsReconnect: true,
+        reconnectReason: 'revoked',
       };
     }
 
-    const now = new Date();
-    const bufferMs = 60 * 1000;
-    if (tokenRecord.accessTokenExpiry <= new Date(now.getTime() + bufferMs)) {
+    if (tokenRecord.refreshFailedAt) {
       return {
-        userId,
-        googleEmail: tokenRecord.googleEmail,
+        ...base,
         status: GoogleConnectionStatus.TOKEN_EXPIRED,
-        grantedScopes: tokenRecord.grantedScopes,
-        connectedAt: tokenRecord.connectedAt,
-        lastRefreshedAt: tokenRecord.lastRefreshedAt,
-        expiresAt: tokenRecord.accessTokenExpiry,
+        needsReconnect: true,
+        reconnectReason: tokenRecord.refreshFailureReason || 'invalid_grant',
+        refreshFailedAt: tokenRecord.refreshFailedAt,
       };
     }
 
     return {
-      userId,
-      googleEmail: tokenRecord.googleEmail,
-      status: GoogleConnectionStatus.CONNECTED,
-      grantedScopes: tokenRecord.grantedScopes,
-      connectedAt: tokenRecord.connectedAt,
-      lastRefreshedAt: tokenRecord.lastRefreshedAt,
-      expiresAt: tokenRecord.accessTokenExpiry,
+      ...base,
+      status: base.missingScopes.length > 0
+        ? GoogleConnectionStatus.PARTIAL_ACCESS
+        : GoogleConnectionStatus.CONNECTED,
+      needsReconnect: false,
     };
+  }
+
+  /**
+   * Mark the stored grant as rejected by Google. Only marks the record if it
+   * still holds the refresh token that was rejected, so a reconnect that lands
+   * meanwhile is not marked. Never throws: the caller is already failing.
+   */
+  private async recordRejectedRefresh(userId: string, tokenRecord: any, reason: string): Promise<void> {
+    try {
+      await GoogleToken.updateOne(
+        { userId, refreshTokenEncrypted: tokenRecord.refreshTokenEncrypted },
+        { $set: { refreshFailedAt: new Date(), refreshFailureReason: reason } },
+      );
+    } catch (err) {
+      logger.warn(`Could not record the rejected Google refresh for ${userId}:`, err);
+    }
+    await this.redisService?.del(this.tokenCacheKey(userId)).catch(() => {});
+    try {
+      await this.auditService?.logAuthEvent(userId, 'refresh_rejected', { reason });
+    } catch (err) {
+      logger.warn(`Could not audit the rejected Google refresh for ${userId}:`, err);
+    }
+  }
+
+  private reconnectError(userId: string, reason?: string): Error {
+    return Object.assign(
+      new Error(
+        `Google rejected the stored credentials for user ${userId} (${reason || 'invalid_grant'}); ` +
+          'the user must reconnect their Google account',
+      ),
+      { code: 'GOOGLE_RECONNECT_REQUIRED', reason: reason || 'invalid_grant' },
+    );
   }
 
   private revokedError(userId: string): Error {
@@ -476,13 +581,19 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   }
 
   /**
-   * Generate a URL to request additional scopes for a connected user.
+   * Generate a URL that asks for the scopes of `services` on top of what the
+   * user already granted. Takes the same entries as getAuthorizationUrl.
+   *
+   * This used to pass the combined scope URLs back into getAuthorizationUrl,
+   * which reads its argument as service names: none matched, so the consent
+   * screen asked for the profile only. The URL is now built from scope URLs
+   * directly.
    */
   async requestAdditionalScopes(userId: string, services: string[]): Promise<string> {
+    const requestedScopes = resolveRequestedScopes(services);
     const existingScopes = await this.getGrantedScopes(userId);
-    const requestedScopes = getScopesForServices(services);
     const combinedScopes = Array.from(new Set([...existingScopes, ...requestedScopes]));
-    return this.getAuthorizationUrl(userId, combinedScopes);
+    return this.buildAuthorizationUrl(userId, combinedScopes);
   }
 
   /**

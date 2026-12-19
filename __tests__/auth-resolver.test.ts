@@ -31,6 +31,18 @@ describe('reactory-google AuthResolver field resolvers', () => {
     expect(resolveEmail({})).toBeNull();
   });
 
+  it('defaults the non-null connection fields for an older or partial status object', () => {
+    const conn = resolverMap.GoogleConnection;
+    expect(conn.needsReconnect({})).toBe(false);
+    expect(conn.needsReconnect({ needsReconnect: true })).toBe(true);
+    expect(conn.missingScopes({})).toEqual([]);
+    const services = conn.services({ grantedScopes: ['https://www.googleapis.com/auth/tasks'] });
+    expect(services.find((s: any) => s.service === 'tasks').granted).toBe(true);
+    expect(services.find((s: any) => s.service === 'gmail').granted).toBe(false);
+    const given = [{ service: 'docs', granted: true, missingScopes: [] as string[] }];
+    expect(conn.services({ services: given })).toBe(given);
+  });
+
   it('surfaces GoogleConnection.expiresAt from the service field', () => {
     const resolveExpiresAt = resolverMap.GoogleConnection.expiresAt;
     expect(typeof resolveExpiresAt).toBe('function');

@@ -12,6 +12,8 @@ export interface IGoogleToken {
   connectedAt: Date;
   lastRefreshedAt?: Date;
   revokedAt?: Date;
+  refreshFailedAt?: Date;
+  refreshFailureReason?: string;
   metadata?: any;
 }
 
@@ -63,6 +65,14 @@ const GoogleTokenSchema = new Schema<IGoogleTokenDocument>(
     },
     revokedAt: {
       type: Date,
+    },
+    // Set when Google rejects the refresh token (invalid_grant); cleared by the
+    // next successful consent. Declared so strict mode keeps them in updates.
+    refreshFailedAt: {
+      type: Date,
+    },
+    refreshFailureReason: {
+      type: String,
     },
     metadata: {
       type: Schema.Types.Mixed,

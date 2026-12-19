@@ -254,7 +254,7 @@ describe('GoogleAuthService disconnect', () => {
   });
 
   describe('reconnecting', () => {
-    it('clears revokedAt with an explicit $unset', async () => {
+    it('clears revokedAt and a rejected refresh with an explicit $unset', async () => {
       store.set(
         'google:oauth:state:state-1',
         JSON.stringify({ userId: USER_ID, scopes: ['openid'], nonce: 'n' }),
@@ -277,7 +277,7 @@ describe('GoogleAuthService disconnect', () => {
 
       const [filter, update] = (GoogleToken.findOneAndUpdate as jest.Mock).mock.calls[0];
       expect(filter).toEqual({ userId: USER_ID });
-      expect(update.$unset).toEqual({ revokedAt: 1 });
+      expect(update.$unset).toEqual({ revokedAt: 1, refreshFailedAt: 1, refreshFailureReason: 1 });
       expect(update.$set).not.toHaveProperty('revokedAt');
       expect(update.$set.googleEmail).toBe('user@example.com');
       expect(update.$set.refreshTokenEncrypted).toEqual(expect.any(String));

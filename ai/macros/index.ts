@@ -42,6 +42,49 @@ const fail = (tool: string, params: any, error: string, instructions?: string) =
   ...(instructions ? { instructions } : {}),
 });
 
+const RECONNECT_INSTRUCTIONS =
+  'Call GetAuthUrl with the services this task needs and give the user the link to reconnect their Google account, then retry once they have.';
+
+/** What the agent should do next, keyed by the codes GoogleAuthService throws. */
+const AUTH_ERROR_INSTRUCTIONS = new Map<string, string>([
+  [
+    'GOOGLE_NOT_CONNECTED',
+    "The user's Google account is not connected. Call GetAuthUrl with the services this task needs and give the user the link to connect it.",
+  ],
+  [
+    'GOOGLE_RECONNECT_REQUIRED',
+    `Google no longer accepts this user's stored credentials: access was removed at Google or has expired. ${RECONNECT_INSTRUCTIONS}`,
+  ],
+  [
+    'GOOGLE_UNKNOWN_SCOPE',
+    'Use service names: gmail, calendar, drive, docs, sheets, contacts, tasks, or their _readonly variants.',
+  ],
+]);
+
+/**
+ * Failure envelope for a thrown error. Adds the error's code and, for an
+ * authorisation problem, instructions that send the agent to GetAuthUrl.
+ */
+const failFrom = (tool: string, params: any, error: unknown) => {
+  const err: any = error;
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  const code = typeof err?.code === 'string' || typeof err?.code === 'number' ? err.code : undefined;
+
+  let instructions = typeof code === 'string' ? AUTH_ERROR_INSTRUCTIONS.get(code) : undefined;
+  if (!instructions && code === 403 && /insufficient authentication scopes/i.test(message)) {
+    instructions = `The Google connection lacks a permission this task needs. ${RECONNECT_INSTRUCTIONS}`;
+  } else if (!instructions && code === 401) {
+    instructions =
+      'Google rejected the access token. Call GetConnectionStatus, and if it reports needsReconnect, ' +
+      'call GetAuthUrl with the services this task needs and give the user the link to reconnect.';
+  }
+
+  return {
+    ...fail(tool, params, message, instructions),
+    ...(code !== undefined ? { code } : {}),
+  };
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GetConnectionStatus
 // ─────────────────────────────────────────────────────────────────────────────
@@ -50,10 +93,25 @@ const GetConnectionStatus = async (params: any, state: ChatState) => {
   const authService = context?.getService('google.GoogleAuthService@1.0.0') as any;
   if (!authService) return fail('GetConnectionStatus', params, 'Google Auth Service not available');
   try {
-    const data = await authService.getConnectionStatus(String(context.user?._id));
-    return ok('GetConnectionStatus', params, data);
+    const services: string[] | undefined = Array.isArray(params?.services) ? params.services : undefined;
+    const data = await authService.getConnectionStatus(String(context.user?._id), {
+      services,
+      verify: true,
+    });
+    let message: string | undefined;
+    if (data?.needsReconnect) {
+      message = `The Google account must be reconnected (${data.reconnectReason}). ${RECONNECT_INSTRUCTIONS}`;
+    } else if (data?.status === 'PARTIAL_ACCESS') {
+      const lacking = (data.services || [])
+        .filter((access: any) => services?.includes(access.service) && !access.granted)
+        .map((access: any) => access.service);
+      message =
+        `The Google account is connected but lacks permissions for: ${lacking.join(', ') || (data.missingScopes || []).join(', ')}. ` +
+        'Call GetAuthUrl with those services and give the user the link.';
+    }
+    return ok('GetConnectionStatus', params, data, message);
   } catch (error) {
-    return fail('GetConnectionStatus', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('GetConnectionStatus', params, error);
   }
 };
 
@@ -77,8 +135,19 @@ const GetConnectionStatusMacro: MacroComponentDefinition<typeof GetConnectionSta
         name: 'GetConnectionStatus',
         icon: 'link',
         description:
-          "Check whether the current user's Google Workspace account is connected and which scopes are granted.",
-        parameters: { type: 'object', properties: {}, required: [] },
+          "Check whether the current user's Google Workspace account is connected and usable. Refreshes the access token if it is due, so it also detects access the user removed at Google. Returns status (CONNECTED, PARTIAL_ACCESS, TOKEN_EXPIRED, REVOKED or DISCONNECTED), needsReconnect, and per-service coverage in services[]. Pass services to check that a task's permissions are granted.",
+        parameters: {
+          type: 'object',
+          properties: {
+            services: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Services the task needs: gmail, calendar, drive, docs, sheets, contacts, tasks. Missing permissions make the status PARTIAL_ACCESS.',
+            },
+          },
+          required: [],
+        },
       },
     },
   ],
@@ -93,9 +162,9 @@ const GetConnectionStatusMacro: MacroComponentDefinition<typeof GetConnectionSta
 // forms via the `google.GoogleAuthUrlWidget@1.0.0` client widget, which calls
 // the equivalent `googleAuthUrl` GraphQL query.
 //
-// `services` takes LOGICAL service names (gmail, calendar, drive, docs, sheets,
-// contacts, tasks) — GoogleAuthService maps them to scope URLs internally.
-// Omitting it requests the module's default scope set.
+// `services` takes service names (gmail, calendar, drive, docs, sheets,
+// contacts, tasks, or their _readonly variants); GoogleAuthService maps them to
+// scope URLs and rejects unknown names. Omitting it requests the profile only.
 // ─────────────────────────────────────────────────────────────────────────────
 const GetAuthUrl = async (params: any, state: ChatState) => {
   const { context } = state;
@@ -117,7 +186,7 @@ const GetAuthUrl = async (params: any, state: ChatState) => {
     const url = await authService.getAuthorizationUrl(userId, services);
     return ok('GetAuthUrl', params, { url, services }, 'Open this URL in a browser to grant Google Workspace access.');
   } catch (error) {
-    return fail('GetAuthUrl', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('GetAuthUrl', params, error);
   }
 };
 
@@ -149,7 +218,7 @@ const GetAuthUrlMacro: MacroComponentDefinition<typeof GetAuthUrl> = {
               type: 'array',
               items: { type: 'string' },
               description:
-                'Logical services to request: gmail, calendar, drive, docs, sheets, contacts, tasks. Omit for the default scope set.',
+                'Services to request: gmail, calendar, drive, docs, sheets, contacts, tasks, or their _readonly variants (e.g. drive_readonly). Unknown names are an error. Omit for the profile only.',
             },
           },
           required: [],
@@ -199,7 +268,7 @@ const DisconnectGoogle = async (params: any, state: ChatState) => {
       : `Google account disconnected: the stored credentials were deleted, but Google did not confirm the revocation. The user can remove the app from their Google Account at ${GOOGLE_ACCOUNT_CONNECTIONS_URL}.`;
     return ok('DisconnectGoogle', params, result, message);
   } catch (error) {
-    return fail('DisconnectGoogle', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('DisconnectGoogle', params, error);
   }
 };
 
@@ -250,7 +319,7 @@ const SendEmail = async (params: any, state: ChatState) => {
     const data = await gmailService.sendMessage(String(context.user?._id), params);
     return ok('SendEmail', params, data, 'Email sent');
   } catch (error) {
-    return fail('SendEmail', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('SendEmail', params, error);
   }
 };
 
@@ -307,7 +376,7 @@ const SearchEmail = async (params: any, state: ChatState) => {
     });
     return ok('SearchEmail', params, data);
   } catch (error) {
-    return fail('SearchEmail', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('SearchEmail', params, error);
   }
 };
 
@@ -357,7 +426,7 @@ const CreateCalendarEvent = async (params: any, state: ChatState) => {
     const data = await calendarService.createEvent(String(context.user?._id), calendarId, eventData);
     return ok('CreateCalendarEvent', params, data, 'Calendar event created');
   } catch (error) {
-    return fail('CreateCalendarEvent', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('CreateCalendarEvent', params, error);
   }
 };
 
@@ -410,7 +479,7 @@ const ListCalendarEvents = async (params: any, state: ChatState) => {
     const data = await calendarService.listEvents(String(context.user?._id), calendarId, options);
     return ok('ListCalendarEvents', params, data);
   } catch (error) {
-    return fail('ListCalendarEvents', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('ListCalendarEvents', params, error);
   }
 };
 
@@ -462,7 +531,7 @@ const SearchDrive = async (params: any, state: ChatState) => {
     });
     return ok('SearchDrive', params, data);
   } catch (error) {
-    return fail('SearchDrive', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('SearchDrive', params, error);
   }
 };
 
@@ -514,7 +583,7 @@ const ReadSpreadsheet = async (params: any, state: ChatState) => {
     );
     return ok('ReadSpreadsheet', params, data);
   } catch (error) {
-    return fail('ReadSpreadsheet', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('ReadSpreadsheet', params, error);
   }
 };
 
@@ -566,7 +635,7 @@ const CreateGoogleDoc = async (params: any, state: ChatState) => {
     );
     return ok('CreateGoogleDoc', params, data, 'Document created');
   } catch (error) {
-    return fail('CreateGoogleDoc', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('CreateGoogleDoc', params, error);
   }
 };
 
@@ -617,7 +686,7 @@ const ListContacts = async (params: any, state: ChatState) => {
         });
     return ok('ListContacts', params, data);
   } catch (error) {
-    return fail('ListContacts', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('ListContacts', params, error);
   }
 };
 
@@ -666,7 +735,7 @@ const CreateTask = async (params: any, state: ChatState) => {
     const data = await tasksService.createTask(String(context.user?._id), taskListId, taskData);
     return ok('CreateTask', params, data, 'Task created');
   } catch (error) {
-    return fail('CreateTask', params, error instanceof Error ? error.message : 'Unknown error');
+    return failFrom('CreateTask', params, error);
   }
 };
 

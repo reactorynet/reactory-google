@@ -107,11 +107,75 @@ describe('reactory-google AI Macros', () => {
       };
     });
 
-    it('GetConnectionStatus invokes authService.getConnectionStatus', async () => {
+    it('GetConnectionStatus verifies the connection for the current user', async () => {
       const result = await find('GetConnectionStatus').component({}, state);
-      expect(mockAuthService.getConnectionStatus).toHaveBeenCalledWith('user123');
+      expect(mockAuthService.getConnectionStatus).toHaveBeenCalledWith('user123', {
+        services: undefined,
+        verify: true,
+      });
       expect(result.success).toBe(true);
       expect(result.data).toEqual({ status: 'connected' });
+      expect(result.message).toBeUndefined();
+    });
+
+    it('GetConnectionStatus passes the services to check', async () => {
+      await find('GetConnectionStatus').component({ services: ['docs'] }, state);
+      expect(mockAuthService.getConnectionStatus).toHaveBeenCalledWith('user123', {
+        services: ['docs'],
+        verify: true,
+      });
+    });
+
+    it('GetConnectionStatus sends the agent to GetAuthUrl when a reconnect is needed', async () => {
+      mockAuthService.getConnectionStatus.mockResolvedValue({
+        status: 'TOKEN_EXPIRED',
+        needsReconnect: true,
+        reconnectReason: 'invalid_grant',
+      });
+      const result = await find('GetConnectionStatus').component({}, state);
+      expect(result.success).toBe(true);
+      expect(result.message).toMatch(/reconnected \(invalid_grant\).*GetAuthUrl/);
+    });
+
+    it('GetConnectionStatus names the services that lack permissions', async () => {
+      mockAuthService.getConnectionStatus.mockResolvedValue({
+        status: 'PARTIAL_ACCESS',
+        needsReconnect: false,
+        missingScopes: ['https://www.googleapis.com/auth/spreadsheets'],
+        services: [
+          { service: 'docs', granted: true, missingScopes: [] },
+          { service: 'sheets', granted: false, missingScopes: ['https://www.googleapis.com/auth/spreadsheets'] },
+        ],
+      });
+      const result = await find('GetConnectionStatus').component({ services: ['docs', 'sheets'] }, state);
+      expect(result.message).toMatch(/lacks permissions for: sheets\./);
+    });
+
+    it('tools turn a reconnect error into instructions to call GetAuthUrl', async () => {
+      mockDriveService.searchFiles.mockRejectedValue(
+        Object.assign(new Error('Google rejected the stored credentials'), { code: 'GOOGLE_RECONNECT_REQUIRED' }),
+      );
+      const result = await find('SearchDrive').component({ query: 'report' }, state);
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('GOOGLE_RECONNECT_REQUIRED');
+      expect(result.instructions).toMatch(/GetAuthUrl/);
+    });
+
+    it('tools turn an insufficient-scopes answer from Google into instructions', async () => {
+      mockSheetsService.getValues.mockRejectedValue(
+        Object.assign(new Error('Request had insufficient authentication scopes.'), { code: 403 }),
+      );
+      const result = await find('ReadSpreadsheet').component({ spreadsheetId: 's1', range: 'A1:B2' }, state);
+      expect(result.code).toBe(403);
+      expect(result.instructions).toMatch(/lacks a permission.*GetAuthUrl/);
+    });
+
+    it('tools add no instructions to other errors', async () => {
+      mockTasksService.createTask.mockRejectedValue(new Error('boom'));
+      const result = await find('CreateTask').component({ title: 'x' }, state);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('boom');
+      expect(result.instructions).toBeUndefined();
     });
 
     it('GetAuthUrl mints a consent URL for the current user', async () => {
