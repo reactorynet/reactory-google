@@ -19,6 +19,7 @@ import {
   MacroComponentDefinition,
   MacroToolDefinition,
 } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
+import { GOOGLE_SLIDE_LAYOUTS } from '../../types/slides.types';
 
 const GOOGLE_NS = 'google';
 const GOOGLE_VERSION = '1.0.0';
@@ -57,7 +58,7 @@ const AUTH_ERROR_INSTRUCTIONS = new Map<string, string>([
   ],
   [
     'GOOGLE_UNKNOWN_SCOPE',
-    'Use service names: gmail, calendar, drive, docs, sheets, contacts, tasks, or their _readonly variants.',
+    'Use service names: gmail, calendar, drive, docs, sheets, slides, contacts, tasks, or their _readonly variants.',
   ],
 ]);
 
@@ -143,7 +144,7 @@ const GetConnectionStatusMacro: MacroComponentDefinition<typeof GetConnectionSta
               type: 'array',
               items: { type: 'string' },
               description:
-                'Services the task needs: gmail, calendar, drive, docs, sheets, contacts, tasks. Missing permissions make the status PARTIAL_ACCESS.',
+                'Services the task needs: gmail, calendar, drive, docs, sheets, slides, contacts, tasks. Missing permissions make the status PARTIAL_ACCESS.',
             },
           },
           required: [],
@@ -163,7 +164,7 @@ const GetConnectionStatusMacro: MacroComponentDefinition<typeof GetConnectionSta
 // the equivalent `googleAuthUrl` GraphQL query.
 //
 // `services` takes service names (gmail, calendar, drive, docs, sheets,
-// contacts, tasks, or their _readonly variants); GoogleAuthService maps them to
+// slides, contacts, tasks, or their _readonly variants); GoogleAuthService maps them to
 // scope URLs and rejects unknown names. Omitting it requests the profile only.
 // ─────────────────────────────────────────────────────────────────────────────
 const GetAuthUrl = async (params: any, state: ChatState) => {
@@ -210,7 +211,7 @@ const GetAuthUrlMacro: MacroComponentDefinition<typeof GetAuthUrl> = {
         name: 'GetAuthUrl',
         icon: 'link',
         description:
-          'Generate a Google OAuth consent URL the user can open to grant Workspace access (Gmail, Calendar, Drive, Docs, Sheets, Contacts, Tasks). Returns { url }. Use when Google calls fail with an expired or revoked token.',
+          'Generate a Google OAuth consent URL the user can open to grant Workspace access (Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, Tasks). Returns { url }. Use when Google calls fail with an expired or revoked token.',
         parameters: {
           type: 'object',
           properties: {
@@ -218,7 +219,7 @@ const GetAuthUrlMacro: MacroComponentDefinition<typeof GetAuthUrl> = {
               type: 'array',
               items: { type: 'string' },
               description:
-                'Services to request: gmail, calendar, drive, docs, sheets, contacts, tasks, or their _readonly variants (e.g. drive_readonly). Unknown names are an error. Omit for the profile only.',
+                'Services to request: gmail, calendar, drive, docs, sheets, slides, contacts, tasks, or their _readonly variants (e.g. drive_readonly). Unknown names are an error. Omit for the profile only.',
             },
           },
           required: [],
@@ -672,6 +673,295 @@ const CreateDocMacro: MacroComponentDefinition<typeof CreateGoogleDoc> = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Google Slides
+//
+// ReadPresentation gives the slide ids the write tools take. The write tools
+// are not safe for auto-execution, so approval modes ask the user first.
+// ─────────────────────────────────────────────────────────────────────────────
+const SLIDE_LAYOUT_NAMES = [...GOOGLE_SLIDE_LAYOUTS];
+
+const slidesServiceFrom = (state: ChatState) =>
+  state?.context?.getService('google.SlidesService@1.0.0') as any;
+
+const ReadPresentation = async (params: any, state: ChatState) => {
+  const slidesService = slidesServiceFrom(state);
+  if (!slidesService) return fail('ReadPresentation', params, 'Slides Service not available');
+  try {
+    const data = await slidesService.getPresentationOutline(
+      String(state.context.user?._id),
+      params.presentationId,
+    );
+    return ok('ReadPresentation', params, data);
+  } catch (error) {
+    return failFrom('ReadPresentation', params, error);
+  }
+};
+
+const ReadPresentationMacro: MacroComponentDefinition<typeof ReadPresentation> = {
+  nameSpace: GOOGLE_NS,
+  name: 'ReadPresentation',
+  version: GOOGLE_VERSION,
+  component: ReadPresentation,
+  description: 'Read the slides of a Google Slides presentation',
+  alias: 'ReadPresentation',
+  runat: 'server',
+  icon: 'slideshow',
+  roles: ROLE_SET,
+  tags: ['google', 'slides', 'presentation', 'read'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: true,
+      function: {
+        name: 'ReadPresentation',
+        icon: 'slideshow',
+        description:
+          'Read a Google Slides presentation. Returns its title, url and slides[], each with slideId, index (from 0), title, text[] (the other shapes and table rows), notes (speaker notes) and skipped. Call it before changing a presentation to get the slide ids.',
+        parameters: {
+          type: 'object',
+          properties: {
+            presentationId: {
+              type: 'string',
+              description: 'Presentation ID: the part after /presentation/d/ in its link. Use SearchDrive to find it by name.',
+            },
+          },
+          required: ['presentationId'],
+        },
+      },
+    },
+  ],
+};
+
+const CreatePresentation = async (params: any, state: ChatState) => {
+  const slidesService = slidesServiceFrom(state);
+  if (!slidesService) return fail('CreatePresentation', params, 'Slides Service not available');
+  try {
+    const data = await slidesService.createPresentation(String(state.context.user?._id), params.title, {
+      folderId: params.folderId || undefined,
+    });
+    return ok('CreatePresentation', params, data, `Presentation created: ${data?.url}`);
+  } catch (error) {
+    return failFrom('CreatePresentation', params, error);
+  }
+};
+
+const CreatePresentationMacro: MacroComponentDefinition<typeof CreatePresentation> = {
+  nameSpace: GOOGLE_NS,
+  name: 'CreatePresentation',
+  version: GOOGLE_VERSION,
+  component: CreatePresentation,
+  description: 'Create a new Google Slides presentation',
+  alias: 'CreatePresentation',
+  runat: 'server',
+  icon: 'slideshow',
+  roles: ROLE_SET,
+  tags: ['google', 'slides', 'presentation', 'create'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'CreatePresentation',
+        icon: 'slideshow',
+        description:
+          'Create a new Google Slides presentation. Google adds one title slide. Returns the same shape as ReadPresentation, including presentationId and url. Add slides with AddSlide.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Presentation title' },
+            folderId: {
+              type: 'string',
+              description: 'Drive folder ID to create it in. Needs the drive service as well as slides.',
+            },
+          },
+          required: ['title'],
+        },
+      },
+    },
+  ],
+};
+
+const AddSlide = async (params: any, state: ChatState) => {
+  const slidesService = slidesServiceFrom(state);
+  if (!slidesService) return fail('AddSlide', params, 'Slides Service not available');
+  try {
+    const data = await slidesService.addSlide(String(state.context.user?._id), params.presentationId, {
+      layout: params.layout || undefined,
+      insertionIndex: typeof params.insertionIndex === 'number' ? params.insertionIndex : undefined,
+      title: params.title,
+      body: params.body,
+      notes: params.notes,
+    });
+    const message = data?.unplaced?.length
+      ? `Slide added, but the ${data.layout} layout has no place for: ${data.unplaced.join(', ')}. That text was not added; choose a layout that has it, or tell the user.`
+      : 'Slide added';
+    return ok('AddSlide', params, data, message);
+  } catch (error) {
+    return failFrom('AddSlide', params, error);
+  }
+};
+
+const AddSlideMacro: MacroComponentDefinition<typeof AddSlide> = {
+  nameSpace: GOOGLE_NS,
+  name: 'AddSlide',
+  version: GOOGLE_VERSION,
+  component: AddSlide,
+  description: 'Add a slide to a Google Slides presentation',
+  alias: 'AddSlide',
+  runat: 'server',
+  icon: 'add_to_queue',
+  roles: ROLE_SET,
+  tags: ['google', 'slides', 'presentation', 'slide', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'AddSlide',
+        icon: 'add_to_queue',
+        description:
+          "Add a slide to a Google Slides presentation and fill in its title, body and speaker notes. Text goes into the layout's placeholders; parts the layout has no place for come back in unplaced. Returns { slideId, layout, unplaced }.",
+        parameters: {
+          type: 'object',
+          properties: {
+            presentationId: { type: 'string', description: 'Presentation ID' },
+            layout: {
+              type: 'string',
+              enum: SLIDE_LAYOUT_NAMES,
+              description:
+                'Slide layout. Defaults to TITLE_AND_BODY. TITLE puts body text in the subtitle; TITLE_ONLY, SECTION_HEADER and MAIN_POINT have no body; BLANK has neither title nor body.',
+            },
+            insertionIndex: {
+              type: 'integer',
+              description: 'Position for the new slide, counted from 0. Omit to add it at the end.',
+            },
+            title: { type: 'string', description: 'Slide title' },
+            body: {
+              type: 'string',
+              description: 'Body text. Separate bullet points with new lines.',
+            },
+            notes: { type: 'string', description: 'Speaker notes' },
+          },
+          required: ['presentationId'],
+        },
+      },
+    },
+  ],
+};
+
+const ReplacePresentationText = async (params: any, state: ChatState) => {
+  const slidesService = slidesServiceFrom(state);
+  if (!slidesService) return fail('ReplacePresentationText', params, 'Slides Service not available');
+  try {
+    const occurrencesChanged = await slidesService.replaceText(
+      String(state.context.user?._id),
+      params.presentationId,
+      params.findText,
+      params.replaceText,
+      {
+        matchCase: params.matchCase === true,
+        slideIds: Array.isArray(params.slideIds) ? params.slideIds : undefined,
+      },
+    );
+    const message = occurrencesChanged === 0
+      ? 'No text matched, so nothing was changed.'
+      : `Replaced ${occurrencesChanged} occurrence(s).`;
+    return ok('ReplacePresentationText', params, { occurrencesChanged }, message);
+  } catch (error) {
+    return failFrom('ReplacePresentationText', params, error);
+  }
+};
+
+const ReplacePresentationTextMacro: MacroComponentDefinition<typeof ReplacePresentationText> = {
+  nameSpace: GOOGLE_NS,
+  name: 'ReplacePresentationText',
+  version: GOOGLE_VERSION,
+  component: ReplacePresentationText,
+  description: 'Replace text in a Google Slides presentation',
+  alias: 'ReplacePresentationText',
+  runat: 'server',
+  icon: 'find_replace',
+  roles: ROLE_SET,
+  tags: ['google', 'slides', 'presentation', 'replace', 'write'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'ReplacePresentationText',
+        icon: 'find_replace',
+        description:
+          'Replace every occurrence of a piece of text in a Google Slides presentation, including speaker notes and tables, or only on the given slides. Returns { occurrencesChanged }.',
+        parameters: {
+          type: 'object',
+          properties: {
+            presentationId: { type: 'string', description: 'Presentation ID' },
+            findText: { type: 'string', description: 'Text to find. Must not be empty.' },
+            replaceText: { type: 'string', description: 'Replacement text. An empty string deletes the matches.' },
+            matchCase: { type: 'boolean', description: 'Match upper and lower case exactly. Defaults to false.' },
+            slideIds: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Only replace on these slides (ids from ReadPresentation). Omit for the whole presentation.',
+            },
+          },
+          required: ['presentationId', 'findText', 'replaceText'],
+        },
+      },
+    },
+  ],
+};
+
+const DeleteSlide = async (params: any, state: ChatState) => {
+  const slidesService = slidesServiceFrom(state);
+  if (!slidesService) return fail('DeleteSlide', params, 'Slides Service not available');
+  try {
+    await slidesService.deleteSlide(String(state.context.user?._id), params.presentationId, params.slideId);
+    return ok('DeleteSlide', params, { deleted: true, slideId: params.slideId }, 'Slide deleted');
+  } catch (error) {
+    return failFrom('DeleteSlide', params, error);
+  }
+};
+
+const DeleteSlideMacro: MacroComponentDefinition<typeof DeleteSlide> = {
+  nameSpace: GOOGLE_NS,
+  name: 'DeleteSlide',
+  version: GOOGLE_VERSION,
+  component: DeleteSlide,
+  description: 'Delete a slide from a Google Slides presentation',
+  alias: 'DeleteSlide',
+  runat: 'server',
+  icon: 'remove_from_queue',
+  roles: ROLE_SET,
+  tags: ['google', 'slides', 'presentation', 'slide', 'delete'],
+  tools: [
+    {
+      type: 'function',
+      roles: ROLE_SET,
+      safeForAutoExecution: false,
+      function: {
+        name: 'DeleteSlide',
+        icon: 'remove_from_queue',
+        description:
+          'Delete one slide from a Google Slides presentation. Only takes a slide id from ReadPresentation; any other id is refused. Confirm the slide with the user first.',
+        parameters: {
+          type: 'object',
+          properties: {
+            presentationId: { type: 'string', description: 'Presentation ID' },
+            slideId: { type: 'string', description: 'Slide id from ReadPresentation' },
+          },
+          required: ['presentationId', 'slideId'],
+        },
+      },
+    },
+  ],
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ListContacts
 // ─────────────────────────────────────────────────────────────────────────────
 const ListContacts = async (params: any, state: ChatState) => {
@@ -787,6 +1077,11 @@ export const GOOGLE_MACROS: MacroComponentDefinition<unknown>[] = [
   SearchDriveMacro,
   ReadSheetMacro,
   CreateDocMacro,
+  ReadPresentationMacro,
+  CreatePresentationMacro,
+  AddSlideMacro,
+  ReplacePresentationTextMacro,
+  DeleteSlideMacro,
   ListContactsMacro,
   CreateTaskMacro,
 ];
@@ -810,6 +1105,11 @@ export {
   SearchDriveMacro,
   ReadSheetMacro,
   CreateDocMacro,
+  ReadPresentationMacro,
+  CreatePresentationMacro,
+  AddSlideMacro,
+  ReplacePresentationTextMacro,
+  DeleteSlideMacro,
   ListContactsMacro,
   CreateTaskMacro,
 };

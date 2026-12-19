@@ -15,7 +15,7 @@ const ReactoryGoogleModule: Reactory.Server.IReactoryModule = {
   nameSpace: 'google',
   version: '1.0.0',
   name: 'ReactoryGoogle',
-  description: 'Google Workspace integration — Gmail, Calendar, Drive, Docs, Sheets, Contacts, Tasks',
+  description: 'Google Workspace integration — Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, Tasks',
   dependencies: ['core.ReactoryServer@1.0.0'],
   priority: 99,
   env,

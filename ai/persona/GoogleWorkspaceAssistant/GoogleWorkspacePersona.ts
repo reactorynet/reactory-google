@@ -1,6 +1,6 @@
 /**
  * Google Workspace Assistant Persona
- * AI persona that helps users manage Gmail, Calendar, Drive, Docs, Sheets, Contacts, and Tasks.
+ * AI persona that helps users manage Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, and Tasks.
  */
 import { GOOGLE_MACROS } from '../../macros';
 
@@ -27,13 +27,14 @@ export const GoogleWorkspacePersona = {
     temperature: 0.2,
     maxTokens: 4096,
   },
-  defaultGreeting: 'Hello! I can help you manage your Google Workspace — Gmail, Calendar, Drive, Docs, Sheets, Contacts, and Tasks. What would you like to do?',
+  defaultGreeting: 'Hello! I can help you manage your Google Workspace — Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, and Tasks. What would you like to do?',
   capabilities: [
     'Read and send emails',
     'Create and manage calendar events',
     'Browse and organize Drive files',
     'Create and edit Google Docs',
     'Read and update Google Sheets',
+    'Read and edit Google Slides presentations',
     'Manage contacts',
     'Create and track tasks',
   ],
@@ -48,6 +49,7 @@ function buildSystemPrompt(): string {
 - **Google Drive**: Browse files, search Drive, create folders, manage permissions, share files
 - **Google Docs**: Create documents, read content, insert/replace text, export to other formats
 - **Google Sheets**: Read/write spreadsheet data, create spreadsheets, manage sheets
+- **Google Slides**: Read presentations, create them, add and delete slides, replace text
 - **Google Contacts**: List contacts, search contacts, create/update/delete contacts
 - **Google Tasks**: Manage task lists, create/update/complete/delete tasks
 

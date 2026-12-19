@@ -1,0 +1,81 @@
+# Google Slides Types
+
+"The predefined layouts a new slide can use."
+enum GoogleSlideLayout {
+  BLANK
+  CAPTION_ONLY
+  TITLE
+  TITLE_AND_BODY
+  TITLE_AND_TWO_COLUMNS
+  TITLE_ONLY
+  SECTION_HEADER
+  SECTION_TITLE_AND_DESCRIPTION
+  ONE_COLUMN_TEXT
+  MAIN_POINT
+  BIG_NUMBER
+}
+
+"The text on one slide."
+type GoogleSlide {
+  slideId: String!
+  "Position in the presentation, counted from 0."
+  index: Int!
+  "Text of the title placeholder."
+  title: String
+  "Text of every other shape, and each table row, in page order."
+  text: [String!]!
+  "Speaker notes."
+  notes: String
+  "Whether the slide is skipped when presenting."
+  skipped: Boolean!
+}
+
+"A presentation reduced to the text on its slides."
+type GooglePresentation {
+  presentationId: String!
+  title: String
+  locale: String
+  revisionId: String
+  "Link that opens the presentation in Google Slides."
+  url: String!
+  pageSize: JSON
+  slides: [GoogleSlide!]!
+}
+
+type GoogleSlideAddResult {
+  presentationId: String!
+  slideId: String!
+  layout: GoogleSlideLayout!
+  "Parts given text that the new slide has no place for (title, body, notes). Their text was not added."
+  unplaced: [String!]!
+}
+
+# Queries
+extend type Query {
+  googlePresentation(presentationId: String!): GooglePresentation
+}
+
+# Mutations
+extend type Mutation {
+  "Create a presentation. A folderId also needs Drive access."
+  googlePresentationCreate(title: String!, folderId: String): GooglePresentation
+  "Add a slide (TITLE_AND_BODY unless a layout is given) and fill its placeholders."
+  googleSlideAdd(
+    presentationId: String!
+    layout: GoogleSlideLayout
+    insertionIndex: Int
+    title: String
+    body: String
+    notes: String
+  ): GoogleSlideAddResult
+  "Replace text across the presentation, or on the given slides. Returns the number of occurrences changed."
+  googlePresentationReplaceText(
+    presentationId: String!
+    findText: String!
+    replaceText: String!
+    matchCase: Boolean
+    slideIds: [String!]
+  ): Int
+  "Delete one slide. Refuses an id that is not a slide of the presentation."
+  googleSlideDelete(presentationId: String!, slideId: String!): Boolean
+}
