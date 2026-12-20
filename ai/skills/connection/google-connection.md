@@ -68,7 +68,7 @@ connection problems `instructions`. When `instructions` are present, follow them
 | `GOOGLE_NOT_CONNECTED` | No Google account is connected | `GetAuthUrl` for the services the task needs |
 | `GOOGLE_RECONNECT_REQUIRED` | Google rejected the stored grant. Every Google call fails at once until the user reconnects | `GetAuthUrl`; do not retry the tool first |
 | `403` with "insufficient authentication scopes" | The connection lacks the permission for this service | `GetAuthUrl` with that service |
-| `401` | Google rejected the access token | `GetConnectionStatus`; if `needsReconnect`, `GetAuthUrl`; otherwise retry once |
+| `401` | Google rejected the access token and no new one could be used (a rejected grant comes back as `GOOGLE_RECONNECT_REQUIRED` instead) | `GetConnectionStatus`; if `needsReconnect`, `GetAuthUrl`; otherwise retry once |
 | `403` with any other message, or `404` | The file does not exist, or this Google account cannot open it | Not a connection problem: reconnecting will not help. Check the id, or ask the user to share the file with the connected account |
 | `429` | Too many requests | Wait before trying again; do not retry in a loop |
 | `GOOGLE_UNKNOWN_SCOPE` | A service name is wrong | Use a name from the table above |

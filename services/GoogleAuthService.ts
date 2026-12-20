@@ -25,6 +25,7 @@ import {
 } from '../utils/scope-helpers';
 import { isGrantRejected } from '../utils/error-mapper';
 import { normaliseReturnPath } from '../utils/return-path';
+import { IUserAccessToken, UserOAuth2Client } from '../utils/user-oauth-client';
 
 const AUTH_CACHE_TTL_SECONDS = 300; // 5 minutes
 const STATE_CACHE_TTL_SECONDS = 600; // 10 minutes
@@ -241,6 +242,9 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
 
     // Delete state from cache
     await this.redisService.del(this.stateCacheKey(state)).catch(() => {});
+    // Drop the access token cached for the old grant: getToken would keep
+    // serving it until it expired, and Google may already reject it.
+    await this.redisService.del(this.tokenCacheKey(String(userId))).catch(() => {});
 
     await this.auditService?.logAuthEvent(userId, 'connect', { googleEmail });
 
@@ -707,15 +711,80 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
   }
 
   /**
+   * Google answered 401 to a request made with an access token that had not
+   * expired (access removed at Google, token revoked). Drop the token from the
+   * cache and the record, then refresh at once: a grant Google rejects is
+   * recorded by `refreshAccessToken` and thrown as GOOGLE_RECONNECT_REQUIRED.
+   * When another request has already replaced the token, that one is returned
+   * and Google is not asked again.
+   */
+  private async recoverRejectedAccessToken(userId: string, rejectedAccessToken: string): Promise<IUserAccessToken> {
+    await this.redisService?.del(this.tokenCacheKey(userId)).catch(() => {});
+
+    const tokenRecord = await GoogleToken.findOne({ userId });
+    if (!tokenRecord) {
+      throw Object.assign(new Error(`Google account not connected for user ${userId}`), {
+        code: 'GOOGLE_NOT_CONNECTED',
+      });
+    }
+    if (tokenRecord.revokedAt) throw this.revokedError(userId);
+    if (tokenRecord.refreshFailedAt) throw this.reconnectError(userId, tokenRecord.refreshFailureReason);
+
+    const key = this.encryptionKey;
+    const stored = decryptToken(tokenRecord.accessTokenEncrypted, key, tokenRecord.encryptionSalt);
+    if (stored !== rejectedAccessToken && tokenRecord.accessTokenExpiry > new Date(Date.now() + 60 * 1000)) {
+      return { accessToken: stored, expiresAt: tokenRecord.accessTokenExpiry };
+    }
+
+    // Mark the stored token as spent, so the next call refreshes even if the
+    // refresh below fails for another reason (a network error, say). Only the
+    // record still holding the rejected token is changed.
+    try {
+      await GoogleToken.updateOne(
+        { userId, accessTokenEncrypted: tokenRecord.accessTokenEncrypted },
+        { $set: { accessTokenExpiry: new Date() } },
+      );
+    } catch (err) {
+      logger.warn(`Could not mark the rejected Google access token for ${userId}:`, err);
+    }
+    try {
+      await this.auditService?.logAuthEvent(userId, 'access_token_rejected', {});
+    } catch (err) {
+      logger.warn(`Could not audit the rejected Google access token for ${userId}:`, err);
+    }
+
+    try {
+      const updated = await this.refreshAccessToken(userId);
+      return {
+        accessToken: decryptToken(updated.accessTokenEncrypted, key, updated.encryptionSalt),
+        expiresAt: updated.accessTokenExpiry,
+      };
+    } catch (err: any) {
+      if (err?.code !== 'GOOGLE_RECONNECT_REQUIRED' && err?.code !== 'GOOGLE_NOT_CONNECTED') {
+        logger.warn(`Google rejected the access token for ${userId} and it could not be refreshed:`, err);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Return an authenticated OAuth2Client for a user, ready to use with googleapis.
+   * It renews its token through this service and handles Google rejecting a
+   * token before its expiry: see `UserOAuth2Client`.
    */
   async getAuthorizedClient(userId: string): Promise<OAuth2Client> {
     const { accessToken, expiresAt } = await this.getToken(userId);
-    const client = new OAuth2Client({
-      clientId: process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      redirectUri: process.env.GOOGLE_REDIRECT_URI,
-    });
+    const client = new UserOAuth2Client(
+      {
+        clientId: process.env.GOOGLE_CLIENT_ID,
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+        redirectUri: process.env.GOOGLE_REDIRECT_URI,
+      },
+      {
+        current: () => this.getToken(userId),
+        rejected: (rejectedAccessToken) => this.recoverRejectedAccessToken(userId, rejectedAccessToken),
+      },
+    );
     client.setCredentials({ access_token: accessToken, expiry_date: expiresAt.getTime() });
     return client;
   }
