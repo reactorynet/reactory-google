@@ -1,9 +1,28 @@
 import express, { Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import logger from '@reactory/server-core/logging';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
 import { channelTokensMatch, readCalendarNotification } from '../utils/calendar-push';
+import { ReactoryRateLimitStore } from '../utils/reactory-rate-limit-store';
 
 const router = express.Router();
+
+/**
+ * Calendar notifications come from Google's addresses with no client key, and
+ * each one reads a channel record. They are counted per source address through
+ * `core.RateLimiterService` (see `ReactoryRateLimitStore`), so every server
+ * shares the count. The limit is generous because all of a deployment's
+ * channels are delivered from Google's addresses.
+ */
+export const CALENDAR_NOTIFICATION_LIMIT = { windowMs: 60 * 1000, limit: 600 };
+
+const calendarNotificationLimiter = rateLimit({
+  ...CALENDAR_NOTIFICATION_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new ReactoryRateLimitStore('google:webhooks:calendar:'),
+  message: 'Too many Calendar notifications; retry shortly.',
+});
 
 /**
  * POST /api/google/webhooks/pubsub
@@ -102,8 +121,9 @@ router.post('/pubsub', async (req: Request, res: Response) => {
  * otherwise 404 or 403, which Google does not retry. `sync` (sent once when a
  * channel is created) is acknowledged and nothing else. A change is written to
  * the audit log and published as `GOOGLE_WEBHOOK` with `service: 'calendar'`.
+ * Over the rate limit the answer is 429, before the record is read.
  */
-router.post('/calendar', async (req: Request, res: Response) => {
+router.post('/calendar', calendarNotificationLimiter, async (req: Request, res: Response) => {
   const notification = readCalendarNotification(req.headers as Record<string, unknown>);
   if (!notification.channelId) {
     return res.status(400).send();

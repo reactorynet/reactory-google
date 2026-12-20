@@ -17,7 +17,7 @@ import express from 'express';
 import request from 'supertest';
 import { CalendarService } from '../services/CalendarService';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
-import webhookRoutes from '../routes/webhooks';
+import webhookRoutes, { CALENDAR_NOTIFICATION_LIMIT } from '../routes/webhooks';
 import {
   calendarPushAddress,
   channelTokensMatch,
@@ -25,6 +25,14 @@ import {
 } from '../utils/calendar-push';
 
 jest.mock('../models/GoogleWebhookChannel');
+// The route's rate limiter reaches core.RateLimiterService through a server context.
+const mockCheckLimit = jest.fn();
+jest.mock('@reactory/server-core/context/ReactoryContextProvider', () => ({
+  __esModule: true,
+  default: jest.fn(async () => ({
+    getService: (id: string) => (id === 'core.RateLimiterService@1.0.0' ? { checkLimit: mockCheckLimit } : null),
+  })),
+}));
 const mockEventsWatch = jest.fn();
 const mockChannelsStop = jest.fn();
 jest.mock('googleapis', () => ({
@@ -250,6 +258,30 @@ describe('Calendar push notifications', () => {
       });
       app.use('/google/webhooks', webhookRoutes);
       Channel.findOne.mockResolvedValue(storedChannel());
+      mockCheckLimit.mockResolvedValue({ allowed: true, remaining: 599, resetIn: 60 });
+    });
+
+    it('counts each notification through core.RateLimiterService, per source address', async () => {
+      await notify(validHeaders());
+
+      expect(mockCheckLimit).toHaveBeenCalledTimes(1);
+      const [key, max, windowSeconds, identifierType] = mockCheckLimit.mock.calls[0];
+      expect(key).toMatch(/^google:webhooks:calendar:/);
+      expect([max, windowSeconds, identifierType]).toEqual([
+        CALENDAR_NOTIFICATION_LIMIT.limit,
+        CALENDAR_NOTIFICATION_LIMIT.windowMs / 1000,
+        'ip',
+      ]);
+    });
+
+    it('answers 429 over the limit, before reading the channel', async () => {
+      mockCheckLimit.mockResolvedValue({ allowed: false, remaining: 0, resetIn: 60 });
+
+      const res = await notify(validHeaders());
+
+      expect(res.status).toBe(429);
+      expect(Channel.findOne).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
     });
 
     it('records and publishes a change on a known channel', async () => {
