@@ -130,6 +130,26 @@ class CalendarResolver {
     );
   }
 
+  @roles(['USER'], 'args.context')
+  @mutation('calendarWatchEvents')
+  async watchEvents(
+    _obj: any,
+    params: { calendarId?: string },
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    return this.getService(context).watchEvents(String(context.user._id), params.calendarId || 'primary');
+  }
+
+  @roles(['USER'], 'args.context')
+  @mutation('calendarStopWatch')
+  async stopWatch(
+    _obj: any,
+    params: { calendarId?: string },
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    return this.getService(context).stopWatchingEvents(String(context.user._id), params.calendarId || 'primary');
+  }
+
   /**
    * Field resolver — Google returns the event status lowercased (`confirmed`,
    * `tentative`, `cancelled`); the schema enum is UPPER_CASE. Without this the

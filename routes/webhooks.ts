@@ -1,5 +1,7 @@
 import express, { Request, Response } from 'express';
 import logger from '@reactory/server-core/logging';
+import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
+import { channelTokensMatch, readCalendarNotification } from '../utils/calendar-push';
 
 const router = express.Router();
 
@@ -88,6 +90,67 @@ router.post('/pubsub', async (req: Request, res: Response) => {
     // Return 204 to prevent Google retrying for transient internal errors
     return res.status(204).send();
   }
+});
+
+/**
+ * POST /google/webhooks/calendar
+ * Google Calendar push notifications, for channels made by
+ * `CalendarService.watchEvents`. Calendar sends no body: the channel id, the
+ * channel's token, the resource id and the resource state are `X-Goog-*` headers.
+ *
+ * The channel must be one of ours, active, with the same token and resource id;
+ * otherwise 404 or 403, which Google does not retry. `sync` (sent once when a
+ * channel is created) is acknowledged and nothing else. A change is written to
+ * the audit log and published as `GOOGLE_WEBHOOK` with `service: 'calendar'`.
+ */
+router.post('/calendar', async (req: Request, res: Response) => {
+  const notification = readCalendarNotification(req.headers as Record<string, unknown>);
+  if (!notification.channelId) {
+    return res.status(400).send();
+  }
+
+  let channel: any;
+  try {
+    channel = await GoogleWebhookChannel.findOne({ channelId: notification.channelId, service: 'calendar' });
+  } catch (err) {
+    logger.error('Calendar notification: could not read the channel record', err);
+    // 503 is retried by Google.
+    return res.status(503).send();
+  }
+
+  if (!channel || !channel.active) {
+    return res.status(404).send();
+  }
+
+  if (
+    !channelTokensMatch(channel.token, notification.token) ||
+    (channel.resourceId && channel.resourceId !== notification.resourceId)
+  ) {
+    logger.warn(`Calendar notification refused for channel ${notification.channelId}: token or resource id does not match`);
+    return res.status(403).send();
+  }
+
+  if (notification.resourceState !== 'sync') {
+    try {
+      const context = (req as any).context;
+      const change = {
+        service: 'calendar',
+        userId: String(channel.userId),
+        calendarId: channel.calendarId,
+        channelId: channel.channelId,
+        resourceState: notification.resourceState,
+        messageNumber: notification.messageNumber,
+      };
+      const auditService = context?.getService?.('google.GoogleAuditService@1.0.0');
+      if (auditService) await auditService.logWebhookEvent('calendar', change);
+      context?.pubsub?.publish?.('GOOGLE_WEBHOOK', { googleWebhook: change });
+    } catch (err) {
+      // The notification was valid; a failure here must not make Google resend it.
+      logger.error('Error processing Calendar notification:', err);
+    }
+  }
+
+  return res.status(200).send();
 });
 
 /**

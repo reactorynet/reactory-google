@@ -126,3 +126,13 @@ export interface IFreeBusyResponse {
   timeMax?: string;
   calendars?: Record<string, IFreeBusyCalendar>;
 }
+
+/** A Calendar push channel as returned to callers (never its token or resource id). */
+export interface ICalendarWatch {
+  calendarId: string;
+  channelId: string;
+  /** When Google stops sending, as an ISO date; null when Google did not say. */
+  expiration: string | null;
+  /** True when this replaced an active channel for the same calendar. */
+  renewed: boolean;
+}
