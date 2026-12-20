@@ -10,6 +10,9 @@
  *   `getToken` ignored `revokedAt`, so a "disconnected" account kept working.
  * - Reconnecting set `revokedAt: undefined`, which Mongoose drops from an
  *   update, so the record stayed REVOKED after a successful reconnect.
+ * - Disconnect only marked push channels inactive here, so Google kept sending
+ *   notifications until each channel expired. It now stops them at Google
+ *   first, while the credentials still work.
  */
 
 import { OAuth2Client } from 'google-auth-library';
@@ -22,6 +25,8 @@ import { encryptToken, generateEncryptionSalt } from '../utils/token-encryption'
 jest.mock('../models/GoogleToken');
 jest.mock('../models/GoogleSyncState');
 jest.mock('../models/GoogleWebhookChannel');
+const mockGmailStop = jest.fn();
+const mockCalendarChannelsStop = jest.fn();
 jest.mock('googleapis', () => ({
   google: {
     oauth2: jest.fn(() => ({
@@ -29,6 +34,8 @@ jest.mock('googleapis', () => ({
         get: jest.fn(async () => ({ data: { email: 'user@example.com', id: 'google-user-1' } })),
       },
     })),
+    gmail: jest.fn(() => ({ users: { stop: mockGmailStop } })),
+    calendar: jest.fn(() => ({ channels: { stop: mockCalendarChannelsStop } })),
   },
 }));
 
@@ -101,6 +108,9 @@ describe('GoogleAuthService disconnect', () => {
     (GoogleToken.deleteMany as jest.Mock).mockResolvedValue({ deletedCount: 1 });
     (GoogleSyncState.deleteMany as jest.Mock).mockResolvedValue({ deletedCount: 2 });
     (GoogleWebhookChannel.updateMany as jest.Mock).mockResolvedValue({});
+    (GoogleWebhookChannel.find as jest.Mock).mockResolvedValue([]);
+    mockGmailStop.mockReset().mockResolvedValue({});
+    mockCalendarChannelsStop.mockReset().mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -201,6 +211,124 @@ describe('GoogleAuthService disconnect', () => {
 
       expect(GoogleToken.deleteMany).toHaveBeenCalled();
       expect(result.removed).toBe(true);
+    });
+  });
+
+  describe('stopping push channels at Google', () => {
+    const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000);
+    const channel = (overrides: Record<string, unknown>) => ({
+      userId: USER_ID,
+      active: true,
+      expiration: inAnHour(),
+      token: 't',
+      ...overrides,
+    });
+    /** A connection whose access token is still valid, so no refresh is needed. */
+    const liveConnection = () => storedConnection({ accessTokenExpiry: inAnHour() });
+
+    it('stops the Gmail watch and unexpired Calendar channels before revoking the grant', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(liveConnection());
+      (GoogleWebhookChannel.find as jest.Mock).mockResolvedValue([
+        channel({ service: 'gmail', channelId: 'gmail-1', resourceId: '12345' }),
+        channel({ service: 'calendar', channelId: 'cal-1', resourceId: 'res-1' }),
+        channel({ service: 'calendar', channelId: 'cal-old', resourceId: 'res-old', expiration: new Date(Date.now() - 1000) }),
+      ]);
+
+      const result = await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(GoogleWebhookChannel.find).toHaveBeenCalledWith({ userId: USER_ID, active: true });
+      expect(mockGmailStop).toHaveBeenCalledWith({ userId: 'me' });
+      expect(mockCalendarChannelsStop.mock.calls).toEqual([[{ requestBody: { id: 'cal-1', resourceId: 'res-1' } }]]);
+      // Stopping needs the credentials, so it has to happen before the revocation.
+      const lastStop = Math.max(...mockGmailStop.mock.invocationCallOrder, ...mockCalendarChannelsStop.mock.invocationCallOrder);
+      expect(lastStop).toBeLessThan(revokeSpy.mock.invocationCallOrder[0]);
+      expect(GoogleWebhookChannel.updateMany).toHaveBeenCalledWith({ userId: USER_ID }, { active: false });
+      expect(audit.logAuthEvent).toHaveBeenCalledWith(
+        USER_ID,
+        'revoke',
+        expect.objectContaining({ pushChannels: { stopped: 2, notStopped: 0 } }),
+      );
+      expect(result).toEqual({ userId: USER_ID, removed: true, revokedAtGoogle: true, googleEmail: 'user@example.com' });
+    });
+
+    it('counts a channel Google no longer knows as stopped, and the others it refuses as not stopped', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(liveConnection());
+      (GoogleWebhookChannel.find as jest.Mock).mockResolvedValue([
+        channel({ service: 'gmail', channelId: 'gmail-1', resourceId: '12345' }),
+        channel({ service: 'calendar', channelId: 'cal-gone', resourceId: 'res-gone' }),
+        channel({ service: 'calendar', channelId: 'cal-err', resourceId: 'res-err' }),
+      ]);
+      mockGmailStop.mockRejectedValue(Object.assign(new Error('Insufficient Permission'), { response: { status: 403 } }));
+      mockCalendarChannelsStop
+        .mockRejectedValueOnce(Object.assign(new Error('Channel not found'), { code: 404 }))
+        .mockRejectedValueOnce(Object.assign(new Error('Backend Error'), { code: 500 }));
+
+      const result = await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(mockCalendarChannelsStop).toHaveBeenCalledTimes(2);
+      expect(audit.logAuthEvent).toHaveBeenCalledWith(
+        USER_ID,
+        'revoke',
+        expect.objectContaining({ pushChannels: { stopped: 1, notStopped: 2 } }),
+      );
+      expect(revokeSpy).toHaveBeenCalledWith('refresh-token-1');
+      expect(GoogleToken.deleteMany).toHaveBeenCalledWith({ userId: USER_ID });
+      expect(result).toEqual(expect.objectContaining({ removed: true, revokedAtGoogle: true }));
+    });
+
+    it('calls Google for nothing extra when no channel is active', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(storedConnection());
+
+      await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(mockGmailStop).not.toHaveBeenCalled();
+      expect(mockCalendarChannelsStop).not.toHaveBeenCalled();
+      expect(refreshSpy).not.toHaveBeenCalled();
+      expect(audit.logAuthEvent).toHaveBeenCalledWith(
+        USER_ID,
+        'revoke',
+        expect.objectContaining({ pushChannels: { stopped: 0, notStopped: 0 } }),
+      );
+    });
+
+    it('still disconnects when the credentials can no longer stop the channels', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(
+        storedConnection({ refreshFailedAt: new Date(), refreshFailureReason: 'invalid_grant' }),
+      );
+      (GoogleWebhookChannel.find as jest.Mock).mockResolvedValue([
+        channel({ service: 'gmail', channelId: 'gmail-1', resourceId: '12345' }),
+      ]);
+
+      const result = await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(mockGmailStop).not.toHaveBeenCalled();
+      expect(audit.logAuthEvent).toHaveBeenCalledWith(
+        USER_ID,
+        'revoke',
+        expect.objectContaining({ pushChannels: { stopped: 0, notStopped: 1 } }),
+      );
+      expect(GoogleToken.deleteMany).toHaveBeenCalledWith({ userId: USER_ID });
+      expect(GoogleWebhookChannel.updateMany).toHaveBeenCalledWith({ userId: USER_ID }, { active: false });
+      expect(result.removed).toBe(true);
+    });
+
+    it('still disconnects when the channels cannot be read', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(liveConnection());
+      (GoogleWebhookChannel.find as jest.Mock).mockRejectedValue(new Error('mongo down'));
+
+      const result = await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(revokeSpy).toHaveBeenCalled();
+      expect(result.removed).toBe(true);
+    });
+
+    it('does not look for channels when nothing is connected', async () => {
+      (GoogleToken.findOne as jest.Mock).mockResolvedValue(null);
+      (GoogleToken.deleteMany as jest.Mock).mockResolvedValue({ deletedCount: 0 });
+
+      await new GoogleAuthService({} as any, context).revokeAccess(USER_ID);
+
+      expect(GoogleWebhookChannel.find).not.toHaveBeenCalled();
     });
   });
 
