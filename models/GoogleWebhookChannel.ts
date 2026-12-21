@@ -10,6 +10,16 @@ export interface IGoogleWebhookChannel {
   calendarId?: string;
   /** The mailbox a Gmail watch covers, lower-cased; Gmail's notifications name only the address. */
   googleEmail?: string;
+  /** The labels a Gmail watch covers; changes to other labels are left out of the workflow input. */
+  labelIds?: string[];
+  /**
+   * Where the next change listing starts: for Gmail the last history id
+   * processed, for Calendar the sync token. Null until one is known; renewing a
+   * watch keeps it.
+   */
+  syncCursor?: string | null;
+  /** The client the user watched from; the changes workflow runs in it. */
+  partnerKey?: string | null;
   expiration: Date;
   token: string;
   active: boolean;
@@ -46,6 +56,16 @@ const GoogleWebhookChannelSchema = new Schema<IGoogleWebhookChannelDocument>(
       type: String,
     },
     googleEmail: {
+      type: String,
+    },
+    labelIds: {
+      type: [String],
+      default: undefined,
+    },
+    syncCursor: {
+      type: String,
+    },
+    partnerKey: {
       type: String,
     },
     expiration: {

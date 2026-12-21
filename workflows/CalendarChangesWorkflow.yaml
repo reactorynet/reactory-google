@@ -1,0 +1,55 @@
+# google.CalendarChangesWorkflow@1.0.0
+#
+# Started by google.GoogleChangeService@1.0.0 when a Calendar push notification
+# shows that events changed in a watched calendar. It runs as the user who
+# watched the calendar, in the client they watched from. This one only logs a
+# summary.
+#
+# To act on the changes, write a workflow with the same inputs and name it in
+# GOOGLE_CALENDAR_CHANGES_WORKFLOW (namespace.Name@version), or set that
+# variable to off to start no workflow.
+#
+# Each event is { id, status, summary, start, end, updated, htmlLink,
+# recurringEventId }. A deleted event has status cancelled and may have nothing
+# else. To read the whole event, call google.CalendarService@1.0.0 getEvent with
+# the userId, the calendarId and the event id.
+nameSpace: google
+name: CalendarChangesWorkflow
+version: 1.0.0
+description: Started with the events that changed in a watched Google calendar; logs a summary
+tags: [google, calendar, push]
+inputs:
+  service:
+    type: string
+    required: true
+    description: "Always calendar."
+  userId:
+    type: string
+    required: true
+    description: "Reactory id of the user who watched the calendar."
+  calendarId:
+    type: string
+    required: true
+    description: "The calendar, such as primary."
+  events:
+    type: array
+    default: []
+    description: "Changed events, the first 500: { id, status, summary, start, end, updated, htmlLink, recurringEventId }."
+  totalChanged:
+    type: number
+    default: 0
+    description: "Every changed event, including any left out of events."
+  truncated:
+    type: boolean
+    default: false
+    description: "More events changed than events holds."
+  missedChanges:
+    type: boolean
+    default: false
+    description: "Google no longer accepted the saved sync token, so changes were lost and events is empty."
+steps:
+  - id: logChanges
+    type: log
+    config:
+      level: info
+      message: "Calendar changes in ${input.calendarId || 'a watched calendar'}: ${input.totalChanged || 0} event(s) changed, missed changes: ${input.missedChanges || false}"

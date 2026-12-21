@@ -43,6 +43,16 @@ const env = [
     secret: true,
   },
   {
+    key: 'GOOGLE_GMAIL_CHANGES_WORKFLOW',
+    description: 'Workflow started, as the watching user, with what changed in a watched mailbox, as namespace.Name@version. Set off to start none.',
+    defaultValue: 'google.GmailChangesWorkflow@1.0.0',
+  },
+  {
+    key: 'GOOGLE_CALENDAR_CHANGES_WORKFLOW',
+    description: 'Workflow started, as the watching user, with the events that changed in a watched calendar, as namespace.Name@version. Set off to start none.',
+    defaultValue: 'google.CalendarChangesWorkflow@1.0.0',
+  },
+  {
     key: 'GOOGLE_CLOUD_PROJECT_ID',
     description: 'Google Cloud project id used by the workspace assistant.',
   },

@@ -51,6 +51,9 @@ export interface IGoogleWebhookChannel {
   resourceType?: string;
   calendarId?: string;
   googleEmail?: string;
+  labelIds?: string[];
+  syncCursor?: string | null;
+  partnerKey?: string | null;
   expiration: Date;
   token: string;
   active: boolean;

@@ -10,6 +10,7 @@ import { SlidesServiceDefinition } from './SlidesService';
 import { ContactsServiceDefinition } from './ContactsService';
 import { TasksServiceDefinition } from './TasksService';
 import { GoogleServiceDefinition } from './GoogleService';
+import { GoogleChangeServiceDefinition } from './GoogleChangeService';
 
 const services: Reactory.Service.IReactoryServiceDefinition<any>[] = [
   GoogleAuditServiceDefinition,
@@ -23,6 +24,7 @@ const services: Reactory.Service.IReactoryServiceDefinition<any>[] = [
   ContactsServiceDefinition,
   TasksServiceDefinition,
   GoogleServiceDefinition,
+  GoogleChangeServiceDefinition,
 ];
 
 export default services;
