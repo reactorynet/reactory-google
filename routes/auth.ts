@@ -152,8 +152,9 @@ router.post('/disconnect', async (req: Request, res: Response) => {
 /**
  * GET /google/auth/status?services=gmail,drive&verify=true
  * Get Google connection status for the current user. `services` reports
- * PARTIAL_ACCESS when their scopes are missing; `verify=true` refreshes a due
- * access token first, so a grant Google rejects shows as TOKEN_EXPIRED.
+ * PARTIAL_ACCESS when their scopes are missing; `verify=true` checks the grant
+ * at Google first (a refresh, unless it was confirmed in the last five
+ * minutes), so a grant Google no longer honours shows as TOKEN_EXPIRED.
  */
 router.get('/status', async (req: Request, res: Response) => {
   try {
