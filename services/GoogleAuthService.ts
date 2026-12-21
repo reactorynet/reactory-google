@@ -31,6 +31,12 @@ const AUTH_CACHE_TTL_SECONDS = 300; // 5 minutes
 const STATE_CACHE_TTL_SECONDS = 600; // 10 minutes
 
 /**
+ * A connection check (`getConnectionStatus` with `verify`) asks Google again
+ * only when the grant was last confirmed longer ago than this.
+ */
+export const GRANT_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
  * Google OAuth 2.0 Authentication and Token Management Service
  */
 @service({
@@ -427,8 +433,8 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
    *
    * Without `verify` this reads only the database, so a connection whose grant
    * was removed at Google reads CONNECTED until a refresh is tried. With
-   * `verify`, an access token due for refresh is refreshed first, which
-   * records a rejection.
+   * `verify`, the grant is checked at Google first (see `confirmGrant`), so a
+   * grant Google no longer honours reads TOKEN_EXPIRED.
    */
   async getConnectionStatus(
     userId: string,
@@ -440,14 +446,7 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
       : [];
 
     if (options.verify) {
-      try {
-        await this.getToken(userId);
-      } catch (err) {
-        // A rejected grant is recorded on the record by refreshAccessToken and
-        // read below; anything else (no record, network) leaves the status as
-        // the database has it.
-        logger.debug(`Google connection check for ${userId} failed:`, err);
-      }
+      await this.confirmGrant(userId);
     }
 
     const tokenRecord = await GoogleToken.findOne({ userId });
@@ -501,6 +500,38 @@ class GoogleAuthService implements Reactory.Service.IReactoryService {
         : GoogleConnectionStatus.CONNECTED,
       needsReconnect: false,
     };
+  }
+
+  /**
+   * Check the stored grant at Google by refreshing the access token. A grant
+   * the user removed at Google, and a refresh token Google stopped honouring
+   * while the access token still works (after a password change on a grant
+   * with Gmail scopes, or seven days after consent for an app in testing),
+   * both fail the refresh, which `refreshAccessToken` records. The access
+   * token alone cannot show the second case.
+   *
+   * Skipped when the grant was confirmed (connected or refreshed) in the last
+   * `GRANT_CHECK_INTERVAL_MS` and the access token is not due, so repeated
+   * checks do not each ask Google. Never throws: a missing record, a network
+   * error or anything but a rejected grant leaves the status as stored.
+   */
+  private async confirmGrant(userId: string): Promise<void> {
+    try {
+      const tokenRecord: any = await GoogleToken.findOne({ userId });
+      if (!tokenRecord || tokenRecord.revokedAt || tokenRecord.refreshFailedAt) return;
+
+      const now = Date.now();
+      const timeOf = (value: any) => (value ? new Date(value).getTime() || 0 : 0);
+      const confirmedAt = Math.max(timeOf(tokenRecord.lastRefreshedAt), timeOf(tokenRecord.connectedAt));
+      const due = timeOf(tokenRecord.accessTokenExpiry) <= now + 60 * 1000;
+      if (!due && now - confirmedAt < GRANT_CHECK_INTERVAL_MS) return;
+
+      await this.refreshAccessToken(userId);
+    } catch (err) {
+      // A rejected grant is recorded on the record by refreshAccessToken and
+      // read by the caller; anything else leaves the status as stored.
+      logger.debug(`Google connection check for ${userId} failed:`, err);
+    }
   }
 
   /**

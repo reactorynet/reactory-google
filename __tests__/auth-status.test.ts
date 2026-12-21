@@ -9,10 +9,14 @@
  * - requestAdditionalScopes passed scope URLs to getAuthorizationUrl, which
  *   reads service names, so the consent screen asked for the profile only.
  * - Unknown service names were ignored silently, with the same result.
+ * - getConnectionStatus with `verify` only refreshed an access token that was
+ *   due, so a grant removed at Google read CONNECTED for up to an hour, and a
+ *   refresh token Google stopped honouring while the access token still worked
+ *   was not noticed at all.
  */
 
 import { OAuth2Client } from 'google-auth-library';
-import { GoogleAuthService } from '../services/GoogleAuthService';
+import { GRANT_CHECK_INTERVAL_MS, GoogleAuthService } from '../services/GoogleAuthService';
 import { GoogleToken } from '../models/GoogleToken';
 import { GoogleConnectionStatus } from '../types/google.types';
 import { encryptToken, generateEncryptionSalt } from '../utils/token-encryption';
@@ -321,6 +325,84 @@ describe('GoogleAuthService status and scopes', () => {
 
       expect(refreshSpy).toHaveBeenCalledTimes(1);
       expect(status.status).toBe(GoogleConnectionStatus.CONNECTED);
+    });
+
+    describe('with verify, when the access token is still good', () => {
+      const MINUTE = 60 * 1000;
+      // A token with 40 minutes left whose grant was last confirmed 20 minutes
+      // ago: before, verify trusted it and never asked Google.
+      const goodToken = (overrides: Record<string, unknown> = {}) =>
+        storedConnection({
+          accessTokenExpiry: new Date(Date.now() + 40 * MINUTE),
+          lastRefreshedAt: new Date(Date.now() - 20 * MINUTE),
+          connectedAt: new Date(Date.now() - 2 * 24 * 60 * MINUTE),
+          ...overrides,
+        });
+
+      it('still asks Google, and reports a grant it no longer honours as TOKEN_EXPIRED', async () => {
+        const record = goodToken();
+        (GoogleToken.findOne as jest.Mock)
+          .mockResolvedValueOnce(record) // confirmGrant
+          .mockResolvedValueOnce(record) // refreshAccessToken
+          .mockResolvedValueOnce({ ...record, refreshFailedAt: new Date(), refreshFailureReason: 'invalid_grant' });
+        refreshSpy.mockRejectedValue(invalidGrant());
+
+        const status = await service().getConnectionStatus(USER_ID, { verify: true });
+
+        expect(refreshSpy).toHaveBeenCalledTimes(1);
+        expect(GoogleToken.updateOne).toHaveBeenCalledWith(
+          { userId: USER_ID, refreshTokenEncrypted: record.refreshTokenEncrypted },
+          { $set: expect.objectContaining({ refreshFailureReason: 'invalid_grant' }) },
+        );
+        expect(status.status).toBe(GoogleConnectionStatus.TOKEN_EXPIRED);
+        expect(status.needsReconnect).toBe(true);
+      });
+
+      it('stores the new token when Google still honours the grant', async () => {
+        const record = goodToken();
+        (GoogleToken.findOne as jest.Mock).mockResolvedValue(record);
+
+        const status = await service().getConnectionStatus(USER_ID, { verify: true });
+
+        expect(refreshSpy).toHaveBeenCalledTimes(1);
+        expect(record.save).toHaveBeenCalled();
+        expect(status.status).toBe(GoogleConnectionStatus.CONNECTED);
+      });
+
+      it.each([
+        ['refreshed', { lastRefreshedAt: new Date(Date.now() - 2 * MINUTE) }],
+        ['connected', { lastRefreshedAt: undefined, connectedAt: new Date(Date.now() - 2 * MINUTE) }],
+      ])('does not ask Google again within five minutes of being %s', async (_label, overrides) => {
+        (GoogleToken.findOne as jest.Mock).mockResolvedValue(goodToken(overrides));
+
+        const status = await service().getConnectionStatus(USER_ID, { verify: true });
+
+        expect(GRANT_CHECK_INTERVAL_MS).toBe(5 * MINUTE);
+        expect(refreshSpy).not.toHaveBeenCalled();
+        expect(status.status).toBe(GoogleConnectionStatus.CONNECTED);
+      });
+
+      it('leaves the status as stored when Google cannot be reached', async () => {
+        (GoogleToken.findOne as jest.Mock).mockResolvedValue(goodToken());
+        refreshSpy.mockRejectedValue(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+
+        const status = await service().getConnectionStatus(USER_ID, { verify: true });
+
+        expect(refreshSpy).toHaveBeenCalledTimes(1);
+        expect(GoogleToken.updateOne).not.toHaveBeenCalled();
+        expect(status.status).toBe(GoogleConnectionStatus.CONNECTED);
+      });
+
+      it('asks nothing of Google for a grant already known to be rejected', async () => {
+        (GoogleToken.findOne as jest.Mock).mockResolvedValue(
+          goodToken({ refreshFailedAt: new Date(), refreshFailureReason: 'invalid_grant' }),
+        );
+
+        const status = await service().getConnectionStatus(USER_ID, { verify: true });
+
+        expect(refreshSpy).not.toHaveBeenCalled();
+        expect(status.status).toBe(GoogleConnectionStatus.TOKEN_EXPIRED);
+      });
     });
 
     it('with verify and nothing stored, reports DISCONNECTED', async () => {

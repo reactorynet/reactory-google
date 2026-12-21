@@ -27,8 +27,8 @@ Any other name fails with `GOOGLE_UNKNOWN_SCOPE`.
 ## Check before a task
 
 Call `GetConnectionStatus` with the services the task needs, for example
-`{ "services": ["sheets", "drive"] }`. It refreshes the access token when one is due, so it
-also notices access the user removed at Google.
+`{ "services": ["sheets", "drive"] }`. It checks the connection with Google (at most once
+every five minutes), so it notices access the user removed at Google.
 
 | `status` | Meaning | What to do |
 |---|---|---|

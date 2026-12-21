@@ -60,7 +60,7 @@ type GoogleDisconnectResult {
 # Queries
 extend type Query {
   # services: service keys the caller needs; any missing scope makes the status PARTIAL_ACCESS.
-  # verify: refresh a due access token first, so a grant Google rejects shows as TOKEN_EXPIRED.
+  # verify: check the grant at Google first (a refresh, unless it was confirmed in the last five minutes), so a grant Google no longer honours shows as TOKEN_EXPIRED.
   googleConnectionStatus(services: [String!], verify: Boolean): GoogleConnection
   # scopes: service keys (gmail, calendar, drive, docs, sheets, contacts, tasks, their
   # _readonly variants) or the scope URLs they contain. Unknown entries are an error.
