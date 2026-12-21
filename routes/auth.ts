@@ -2,19 +2,24 @@ import express, { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import logger from '@reactory/server-core/logging';
 import { buildReturnUrl } from '../utils/return-path';
+import { ReactoryRateLimitStore } from '../utils/reactory-rate-limit-store';
 
 const router = express.Router();
 
 /**
  * The OAuth callback is public (Google's redirect carries no session), and
  * each call reads the OAuth state from Redis and may exchange a code with
- * Google. A person retrying consent stays well under this limit.
+ * Google. A person retrying consent stays well under this limit. Counted per
+ * address through `core.RateLimiterService` (see `ReactoryRateLimitStore`), so
+ * every server shares the count.
  */
+export const CALLBACK_LIMIT = { windowMs: 10 * 60 * 1000, limit: 30 };
+
 const callbackLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  limit: 30,
+  ...CALLBACK_LIMIT,
   standardHeaders: true,
   legacyHeaders: false,
+  store: new ReactoryRateLimitStore('google:auth:callback:'),
   message: 'Too many Google sign-in attempts; try again in a few minutes.',
 });
 

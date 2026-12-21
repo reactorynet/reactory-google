@@ -1,7 +1,10 @@
 import Reactory from '@reactorynet/reactory-core';
 import { service } from '@reactory/server-core/application/decorators/service';
 import { google } from 'googleapis';
+import { randomBytes } from 'crypto';
+import logger from '@reactory/server-core/logging';
 import {
+  ICalendarWatch,
   IGoogleCalendar,
   ICalendarEvent,
   ICalendarEventList,
@@ -10,6 +13,7 @@ import {
   IFreeBusyResponse,
 } from '../types/calendar.types';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
+import { calendarPushAddress } from '../utils/calendar-push';
 
 const CALENDAR_LIST_CACHE_TTL = 600;
 
@@ -235,36 +239,116 @@ class CalendarService implements Reactory.Service.IReactoryService {
     return (res.data.items || []) as ICalendarEvent[];
   }
 
-  async watchEvents(userId: string, calendarId: string): Promise<any> {
+  /**
+   * Start, or renew, push notifications for one calendar.
+   *
+   * Google posts to `<GOOGLE_WEBHOOK_BASE_URL>/google/webhooks/calendar` when the
+   * calendar's events change (see `routes/webhooks.ts`). Each channel gets its own
+   * random token, which the route checks. A user has one channel per calendar:
+   * watching again creates a new channel (Google cannot extend one), replaces the
+   * record, then stops the old channel at Google, so no change is missed.
+   */
+  async watchEvents(userId: string, calendarId: string = 'primary'): Promise<ICalendarWatch> {
+    const address = calendarPushAddress();
     const calendar = await this.getClient(userId);
     const uid = this.getUserId(userId);
-    const channelId = `calendar-${uid}-${Date.now()}`;
+    const watchedId = String(calendarId || 'primary');
 
-    const res = await calendar.events.watch({
-      calendarId,
-      requestBody: {
-        id: channelId,
-        type: 'web_hook',
-        address: `${process.env.GOOGLE_WEBHOOK_BASE_URL}/api/google/webhooks/pubsub`,
-        token: process.env.GOOGLE_PUBSUB_VERIFICATION_TOKEN,
-      },
+    const previous: any = await GoogleWebhookChannel.findOne({
+      userId: uid,
+      service: 'calendar',
+      calendarId: watchedId,
+      active: true,
     });
 
-    await GoogleWebhookChannel.findOneAndUpdate(
-      { userId: uid, service: 'calendar', resourceId: calendarId },
-      {
-        userId: uid,
-        channelId,
-        resourceId: res.data.resourceId || calendarId,
-        service: 'calendar',
-        expiration: new Date(Number(res.data.expiration)),
-        token: process.env.GOOGLE_PUBSUB_VERIFICATION_TOKEN || '',
-        active: true,
-      },
-      { upsert: true, new: true }
-    );
+    // Google allows [A-Za-z0-9-_+/=], up to 64 characters.
+    const channelId = `calendar-${randomBytes(16).toString('hex')}`;
+    const token = randomBytes(32).toString('hex');
+    const res = await calendar.events.watch({
+      calendarId: watchedId,
+      requestBody: { id: channelId, type: 'web_hook', address, token },
+    });
 
-    return res.data;
+    const expiresAt = Number(res.data.expiration);
+    const expiration = Number.isFinite(expiresAt) && expiresAt > 0 ? new Date(expiresAt) : undefined;
+    const resourceId = String(res.data.resourceId || '');
+
+    try {
+      await GoogleWebhookChannel.findOneAndUpdate(
+        { userId: uid, service: 'calendar', calendarId: watchedId },
+        {
+          userId: uid,
+          service: 'calendar',
+          calendarId: watchedId,
+          channelId,
+          resourceId,
+          expiration,
+          token,
+          active: true,
+        },
+        { upsert: true, new: true },
+      );
+    } catch (err) {
+      // Without a record the route would refuse every notification, so do not
+      // leave the new channel running at Google.
+      await this.stopChannelQuietly(calendar, channelId, resourceId);
+      throw err;
+    }
+
+    if (previous?.channelId && previous.channelId !== channelId) {
+      await this.stopChannelQuietly(calendar, previous.channelId, previous.resourceId);
+    }
+
+    return {
+      calendarId: watchedId,
+      channelId,
+      expiration: expiration ? expiration.toISOString() : null,
+      renewed: Boolean(previous),
+    };
+  }
+
+  /**
+   * Stop push notifications for one calendar. A 404 from Google counts as already
+   * stopped. Any other failure leaves the record active and throws, so the stop
+   * can be tried again (and disconnecting still tries it).
+   *
+   * @returns true when a channel was stopped, false when the calendar had none.
+   */
+  async stopWatchingEvents(userId: string, calendarId: string = 'primary'): Promise<boolean> {
+    const uid = this.getUserId(userId);
+    const watchedId = String(calendarId || 'primary');
+    const found: any = await GoogleWebhookChannel.find({
+      userId: uid,
+      service: 'calendar',
+      calendarId: watchedId,
+      active: true,
+    });
+    const channels: any[] = Array.isArray(found) ? found : [];
+    if (channels.length === 0) return false;
+
+    const calendar = await this.getClient(userId);
+    for (const channel of channels) {
+      await this.stopChannel(calendar, channel.channelId, channel.resourceId);
+      await GoogleWebhookChannel.updateOne({ _id: channel._id }, { active: false });
+    }
+    return true;
+  }
+
+  private async stopChannel(calendar: any, channelId: string, resourceId: string): Promise<void> {
+    try {
+      await calendar.channels.stop({ requestBody: { id: channelId, resourceId } });
+    } catch (err: any) {
+      if (Number(err?.response?.status ?? err?.code) === 404) return;
+      throw err;
+    }
+  }
+
+  private async stopChannelQuietly(calendar: any, channelId: string, resourceId: string): Promise<void> {
+    try {
+      await this.stopChannel(calendar, channelId, resourceId);
+    } catch (err) {
+      logger.warn(`Could not stop Calendar channel ${channelId} at Google; it runs until it expires`, err);
+    }
   }
 }
 

@@ -31,7 +31,7 @@ const env = [
   },
   {
     key: 'GOOGLE_WEBHOOK_BASE_URL',
-    description: 'Public base URL that Google sends calendar and mail notifications to.',
+    description: 'Public https:// address of this server (no trailing path). Calendar notifications are sent to <this address>/google/webhooks/calendar; watching a calendar fails without it.',
   },
   {
     key: 'GOOGLE_PUBSUB_VERIFICATION_TOKEN',
