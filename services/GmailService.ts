@@ -17,6 +17,7 @@ import {
   GmailBodyFormat,
 } from '../types/gmail.types';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
+import { gmailPushTopic, normaliseMailbox } from '../utils/gmail-push';
 import { bestEffortTextBody, htmlToText } from '../utils/html';
 
 const LABEL_CACHE_TTL = 300;
@@ -544,30 +545,59 @@ class GmailService implements Reactory.Service.IReactoryService {
     };
   }
 
-  async watchMailbox(userId: string, topicName: string, labelIds: string[] = []): Promise<any> {
+  /**
+   * Start, or renew, push notifications for the user's mailbox. Gmail publishes
+   * changes to the Pub/Sub topic (`GOOGLE_PUBSUB_TOPIC` unless one is given),
+   * whose push subscription delivers them to `POST /google/webhooks/pubsub`. A
+   * watch lasts at most 7 days; watching again renews it. The record keeps the
+   * mailbox address, because Gmail's notifications name only that.
+   */
+  async watchMailbox(
+    userId: string,
+    labelIds: string[] = [],
+    topicName: string | undefined = process.env.GOOGLE_PUBSUB_TOPIC,
+  ): Promise<any> {
+    const topic = gmailPushTopic(topicName);
     const gmail = await this.getClient(userId);
+    const uid = this.getUserId(userId);
+
+    const profile = await gmail.users.getProfile({ userId: 'me' });
+    const googleEmail = normaliseMailbox(profile.data.emailAddress);
+
     const res = await gmail.users.watch({
       userId: 'me',
       requestBody: {
-        topicName,
-        labelIds: labelIds.length ? labelIds : ['INBOX'],
+        topicName: topic,
+        labelIds: Array.isArray(labelIds) && labelIds.length ? labelIds : ['INBOX'],
       },
     });
 
-    const uid = this.getUserId(userId);
-    await GoogleWebhookChannel.findOneAndUpdate(
-      { userId: uid, service: 'gmail' },
-      {
-        userId: uid,
-        channelId: `gmail-${uid}-${Date.now()}`,
-        resourceId: res.data.historyId || '',
-        service: 'gmail',
-        expiration: new Date(Number(res.data.expiration)),
-        token: topicName,
-        active: true,
-      },
-      { upsert: true, new: true }
-    );
+    const expiresAt = Number(res.data.expiration);
+    try {
+      await GoogleWebhookChannel.findOneAndUpdate(
+        { userId: uid, service: 'gmail' },
+        {
+          userId: uid,
+          channelId: `gmail-${uid}-${Date.now()}`,
+          resourceId: String(res.data.historyId || ''),
+          service: 'gmail',
+          googleEmail,
+          expiration: Number.isFinite(expiresAt) && expiresAt > 0 ? new Date(expiresAt) : undefined,
+          token: topic,
+          active: true,
+        },
+        { upsert: true, new: true },
+      );
+    } catch (err) {
+      // Without a record no notification can be matched to the user, so do not
+      // leave the watch running at Google.
+      try {
+        await gmail.users.stop({ userId: 'me' });
+      } catch (stopErr) {
+        logger.warn(`Could not stop the Gmail watch for ${uid}; it runs until it expires`, stopErr);
+      }
+      throw err;
+    }
 
     return res.data;
   }
