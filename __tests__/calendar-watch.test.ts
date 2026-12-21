@@ -215,8 +215,9 @@ describe('Calendar push notifications', () => {
   describe('POST /google/webhooks/calendar', () => {
     const TOKEN = 'a'.repeat(64);
     let audit: { logWebhookEvent: jest.Mock };
-    let publish: jest.Mock;
+    let changes: { processCalendarNotification: jest.Mock };
     let app: express.Express;
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
 
     const storedChannel = (overrides: Record<string, unknown> = {}) => ({
       userId: USER_ID,
@@ -246,10 +247,13 @@ describe('Calendar push notifications', () => {
 
     beforeEach(() => {
       audit = { logWebhookEvent: jest.fn(async () => undefined) };
-      publish = jest.fn();
+      changes = { processCalendarNotification: jest.fn(async () => ({ outcome: 'started' })) };
       const routeContext = {
-        getService: jest.fn((id: string) => (id === 'google.GoogleAuditService@1.0.0' ? audit : null)),
-        pubsub: { publish },
+        getService: jest.fn((id: string) => {
+          if (id === 'google.GoogleAuditService@1.0.0') return audit;
+          if (id === 'google.GoogleChangeService@1.0.0') return changes;
+          return null;
+        }),
       };
       app = express();
       app.use((req, _res, next) => {
@@ -281,11 +285,12 @@ describe('Calendar push notifications', () => {
 
       expect(res.status).toBe(429);
       expect(Channel.findOne).not.toHaveBeenCalled();
-      expect(publish).not.toHaveBeenCalled();
+      expect(changes.processCalendarNotification).not.toHaveBeenCalled();
     });
 
-    it('records and publishes a change on a known channel', async () => {
+    it('records a change on a known channel and hands it to the change service', async () => {
       const res = await notify(validHeaders());
+      await settle();
 
       expect(res.status).toBe(200);
       expect(Channel.findOne).toHaveBeenCalledWith({ channelId: 'channel-1', service: 'calendar' });
@@ -298,15 +303,26 @@ describe('Calendar push notifications', () => {
         messageNumber: 7,
       };
       expect(audit.logWebhookEvent).toHaveBeenCalledWith('calendar', change);
-      expect(publish).toHaveBeenCalledWith('GOOGLE_WEBHOOK', { googleWebhook: change });
+      expect(changes.processCalendarNotification).toHaveBeenCalledWith(storedChannel(), 'exists');
     });
 
-    it('acknowledges the first sync message and does nothing else', async () => {
+    it('does not record the first sync message, and lets the change service get a sync token', async () => {
       const res = await notify(validHeaders({ 'X-Goog-Resource-State': 'sync', 'X-Goog-Message-Number': '1' }));
+      await settle();
 
       expect(res.status).toBe(200);
       expect(audit.logWebhookEvent).not.toHaveBeenCalled();
-      expect(publish).not.toHaveBeenCalled();
+      expect(changes.processCalendarNotification).toHaveBeenCalledWith(storedChannel(), 'sync');
+    });
+
+    it('still answers 200 when the changes cannot be processed', async () => {
+      changes.processCalendarNotification.mockRejectedValue(new Error('Calendar unavailable'));
+
+      const res = await notify(validHeaders());
+      await settle();
+
+      expect(res.status).toBe(200);
+      expect(changes.processCalendarNotification).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -319,7 +335,7 @@ describe('Calendar push notifications', () => {
 
       expect(res.status).toBe(403);
       expect(audit.logWebhookEvent).not.toHaveBeenCalled();
-      expect(publish).not.toHaveBeenCalled();
+      expect(changes.processCalendarNotification).not.toHaveBeenCalled();
     });
 
     it('answers 404 for an unknown or stopped channel', async () => {
@@ -329,7 +345,7 @@ describe('Calendar push notifications', () => {
       Channel.findOne.mockResolvedValueOnce(storedChannel({ active: false }));
       expect((await notify(validHeaders())).status).toBe(404);
 
-      expect(publish).not.toHaveBeenCalled();
+      expect(changes.processCalendarNotification).not.toHaveBeenCalled();
     });
 
     it('answers 400 without a channel id', async () => {

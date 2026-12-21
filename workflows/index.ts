@@ -15,6 +15,9 @@ export const WORKFLOW_NAMES: string[] = [
   'GmailSyncWorkflow',
   'CalendarSyncWorkflow',
   'DriveSyncWorkflow',
+  // Started by GoogleChangeService with the changes a push notification led to.
+  'GmailChangesWorkflow',
+  'CalendarChangesWorkflow',
 ];
 
 const workflows: Reactory.Workflow.IWorkflow[] = WORKFLOW_NAMES

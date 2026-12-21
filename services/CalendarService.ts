@@ -12,8 +12,31 @@ import {
   ICalendarEventInput,
   IFreeBusyResponse,
 } from '../types/calendar.types';
+import type { ICalendarChanges, ICalendarEventChange } from '../types/changes.types';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
 import { calendarPushAddress } from '../utils/calendar-push';
+
+/** Changed events one `listChangedEvents` call keeps at most, unless asked for another limit. */
+export const MAX_CALENDAR_CHANGES = 500;
+/** Pages of changed events read before giving up on reaching the next sync token. */
+const MAX_CHANGE_PAGES = 40;
+/** Pages of 2,500 events read to reach a first sync token. */
+const MAX_SYNC_TOKEN_PAGES = 50;
+
+const eventTime = (time: any): string | undefined => time?.dateTime || time?.date || undefined;
+
+function toEventChange(item: any): ICalendarEventChange {
+  return {
+    id: String(item?.id || ''),
+    status: item?.status || undefined,
+    summary: item?.summary || undefined,
+    start: eventTime(item?.start),
+    end: eventTime(item?.end),
+    updated: item?.updated || undefined,
+    htmlLink: item?.htmlLink || undefined,
+    recurringEventId: item?.recurringEventId || undefined,
+  };
+}
 
 const CALENDAR_LIST_CACHE_TTL = 600;
 
@@ -282,6 +305,10 @@ class CalendarService implements Reactory.Service.IReactoryService {
           calendarId: watchedId,
           channelId,
           resourceId,
+          // A renewal keeps the sync token; a new watch gets one from its first
+          // notification (Google sends `sync` as soon as the channel exists).
+          syncCursor: previous?.syncCursor || null,
+          partnerKey: (this.context?.partner as any)?.key || null,
           expiration,
           token,
           active: true,
@@ -305,6 +332,81 @@ class CalendarService implements Reactory.Service.IReactoryService {
       expiration: expiration ? expiration.toISOString() : null,
       renewed: Boolean(previous),
     };
+  }
+
+  /**
+   * A sync token for the calendar as it is now, for `listChangedEvents`. Google
+   * gives one only at the end of a full listing, so this pages through the
+   * calendar asking for nothing but the page and sync tokens.
+   */
+  async getEventsSyncToken(userId: string, calendarId: string = 'primary'): Promise<string> {
+    const calendar = await this.getClient(userId);
+    let pageToken: string | undefined;
+    for (let page = 0; page < MAX_SYNC_TOKEN_PAGES; page++) {
+      const res: any = await calendar.events.list({
+        calendarId,
+        maxResults: 2500,
+        pageToken,
+        fields: 'nextPageToken,nextSyncToken',
+      });
+      if (res.data.nextSyncToken) return String(res.data.nextSyncToken);
+      pageToken = res.data.nextPageToken || undefined;
+      if (!pageToken) break;
+    }
+    throw Object.assign(new Error(`Google gave no sync token for calendar ${calendarId}.`), {
+      code: 'GOOGLE_CALENDAR_NO_SYNC_TOKEN',
+    });
+  }
+
+  /**
+   * The events of a calendar that changed after `syncToken` was issued,
+   * deleted ones included (`status: 'cancelled'`), and the token to use next
+   * time. Keeps the first `maxEvents` (`truncated` when there were more;
+   * `totalChanged` counts them all). Google drops a token it no longer accepts
+   * with 410, thrown as `GOOGLE_CALENDAR_SYNC_TOKEN_EXPIRED`.
+   */
+  async listChangedEvents(
+    userId: string,
+    calendarId: string,
+    syncToken: string,
+    options: { maxEvents?: number } = {},
+  ): Promise<ICalendarChanges> {
+    const calendar = await this.getClient(userId);
+    const maxEvents = Math.max(1, Number(options.maxEvents) || MAX_CALENDAR_CHANGES);
+    const events: ICalendarEventChange[] = [];
+    let totalChanged = 0;
+    let pageToken: string | undefined;
+
+    for (let page = 0; page < MAX_CHANGE_PAGES; page++) {
+      let res: any;
+      try {
+        res = await calendar.events.list({ calendarId, syncToken, pageToken, maxResults: 250 });
+      } catch (err: any) {
+        if (Number(err?.response?.status ?? err?.code) === 410) {
+          throw Object.assign(new Error(`Google no longer accepts the sync token for calendar ${calendarId}.`), {
+            code: 'GOOGLE_CALENDAR_SYNC_TOKEN_EXPIRED',
+          });
+        }
+        throw err;
+      }
+      for (const item of res.data.items || []) {
+        totalChanged++;
+        if (events.length < maxEvents) events.push(toEventChange(item));
+      }
+      if (res.data.nextSyncToken) {
+        return {
+          events,
+          totalChanged,
+          truncated: totalChanged > events.length,
+          nextSyncToken: String(res.data.nextSyncToken),
+        };
+      }
+      pageToken = res.data.nextPageToken || undefined;
+      if (!pageToken) break;
+    }
+    throw Object.assign(new Error(`Google gave no next sync token for calendar ${calendarId}.`), {
+      code: 'GOOGLE_CALENDAR_NO_SYNC_TOKEN',
+    });
   }
 
   /**

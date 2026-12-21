@@ -41,6 +41,29 @@ const pubsubNotificationLimiter = rateLimit({
 });
 
 /**
+ * Hand a notification to `GoogleChangeService` after Google has its answer.
+ * Listing the changes and starting a workflow take several calls to Google, and
+ * Google retries a slow answer; the saved point on each record means a run that
+ * fails here is caught up by the next notification.
+ */
+function processAfterAnswer(context: any, label: string, run: (changeService: any) => Promise<unknown>): void {
+  let changeService: any;
+  try {
+    changeService = context?.getService?.('google.GoogleChangeService@1.0.0');
+  } catch (err) {
+    logger.error(`${label}: GoogleChangeService could not be created; the changes are not processed`, err);
+    return;
+  }
+  if (!changeService) {
+    logger.warn(`${label}: GoogleChangeService is not available; the changes are not processed`);
+    return;
+  }
+  Promise.resolve()
+    .then(() => run(changeService))
+    .catch((err) => logger.error(`${label}: the changes could not be processed`, err));
+}
+
+/**
  * POST /google/webhooks/pubsub
  * Gmail push notifications, delivered by the push subscription of the topic
  * `GmailService.watchMailbox` registers. The body is
@@ -52,8 +75,9 @@ const pubsubNotificationLimiter = rateLimit({
  * any answer that is not 2xx, so a body that is not a Gmail notification and
  * a mailbox nobody here watches are acknowledged with 204 and dropped, and a
  * failure reading the channel records is 503. Each active Gmail channel for the
- * mailbox gets an audit entry and a `GOOGLE_WEBHOOK` event with
- * `service: 'gmail'`; a failure there still answers 204.
+ * mailbox gets an audit entry; after the answer, `GoogleChangeService` lists the
+ * mailbox's changes for each and starts the Gmail changes workflow. A failure
+ * there still answers 204.
  */
 router.post('/pubsub', pubsubNotificationLimiter, async (req: Request, res: Response) => {
   const expectedToken = process.env.GOOGLE_PUBSUB_VERIFICATION_TOKEN;
@@ -99,14 +123,19 @@ router.post('/pubsub', pubsubNotificationLimiter, async (req: Request, res: Resp
       };
       const auditService = context?.getService?.('google.GoogleAuditService@1.0.0');
       if (auditService) await auditService.logWebhookEvent('gmail', { ...change, subscription: notification.subscription });
-      context?.pubsub?.publish?.('GOOGLE_WEBHOOK', { googleWebhook: change });
     } catch (err) {
       // The notification was valid; a failure here must not make Pub/Sub resend it.
-      logger.error('Error processing Gmail notification:', err);
+      logger.error('Error recording a Gmail notification:', err);
     }
   }
 
-  return res.status(204).send();
+  res.status(204).send();
+
+  for (const channel of channels) {
+    processAfterAnswer(context, `Gmail notification for user ${channel.userId}`, (changeService) =>
+      changeService.processMailboxNotification(channel, notification),
+    );
+  }
 });
 
 /**
@@ -116,9 +145,10 @@ router.post('/pubsub', pubsubNotificationLimiter, async (req: Request, res: Resp
  * channel's token, the resource id and the resource state are `X-Goog-*` headers.
  *
  * The channel must be one of ours, active, with the same token and resource id;
- * otherwise 404 or 403, which Google does not retry. `sync` (sent once when a
- * channel is created) is acknowledged and nothing else. A change is written to
- * the audit log and published as `GOOGLE_WEBHOOK` with `service: 'calendar'`.
+ * otherwise 404 or 403, which Google does not retry. A change is written to the
+ * audit log; after the answer, `GoogleChangeService` lists the events that
+ * changed and starts the Calendar changes workflow. `sync` (sent once when a
+ * channel is created) is not audited; it only gets the channel a sync token.
  * Over the rate limit the answer is 429, before the record is read.
  */
 router.post('/calendar', calendarNotificationLimiter, async (req: Request, res: Response) => {
@@ -148,9 +178,9 @@ router.post('/calendar', calendarNotificationLimiter, async (req: Request, res: 
     return res.status(403).send();
   }
 
+  const context = (req as any).context;
   if (notification.resourceState !== 'sync') {
     try {
-      const context = (req as any).context;
       const change = {
         service: 'calendar',
         userId: String(channel.userId),
@@ -161,14 +191,17 @@ router.post('/calendar', calendarNotificationLimiter, async (req: Request, res: 
       };
       const auditService = context?.getService?.('google.GoogleAuditService@1.0.0');
       if (auditService) await auditService.logWebhookEvent('calendar', change);
-      context?.pubsub?.publish?.('GOOGLE_WEBHOOK', { googleWebhook: change });
     } catch (err) {
       // The notification was valid; a failure here must not make Google resend it.
-      logger.error('Error processing Calendar notification:', err);
+      logger.error('Error recording a Calendar notification:', err);
     }
   }
 
-  return res.status(200).send();
+  res.status(200).send();
+
+  processAfterAnswer(context, `Calendar notification for channel ${channel.channelId}`, (changeService) =>
+    changeService.processCalendarNotification(channel, String(notification.resourceState || '')),
+  );
 });
 
 /**

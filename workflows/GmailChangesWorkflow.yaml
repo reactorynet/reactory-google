@@ -1,0 +1,75 @@
+# google.GmailChangesWorkflow@1.0.0
+#
+# Started by google.GoogleChangeService@1.0.0 when a Gmail push notification
+# shows that a watched mailbox changed. It runs as the user who watched the
+# mailbox, in the client they watched from. This one only logs a summary.
+#
+# To act on the changes, write a workflow with the same inputs and name it in
+# GOOGLE_GMAIL_CHANGES_WORKFLOW (namespace.Name@version), or set that variable
+# to off to start no workflow.
+#
+# Each list holds { id, threadId, labelIds }. For added and deleted messages
+# labelIds are the message's labels; for labelsAdded and labelsRemoved they are
+# the labels that were added or removed. Only changes that touch the watched
+# labels (INBOX unless others were watched) are listed. To read a message, call
+# google.GmailService@1.0.0 getMessage with the userId and the message id.
+nameSpace: google
+name: GmailChangesWorkflow
+version: 1.0.0
+description: Started with what changed in a watched Gmail mailbox; logs a summary
+tags: [google, gmail, push]
+inputs:
+  service:
+    type: string
+    required: true
+    description: "Always gmail."
+  userId:
+    type: string
+    required: true
+    description: "Reactory id of the user who watched the mailbox."
+  emailAddress:
+    type: string
+    required: true
+    description: "The mailbox."
+  previousHistoryId:
+    type: string
+    required: true
+    description: "The changes listed came after this history id."
+  historyId:
+    type: string
+    required: true
+    description: "The next listing starts after this history id."
+  messagesAdded:
+    type: array
+    default: []
+    description: "Messages added: { id, threadId, labelIds }."
+  messagesDeleted:
+    type: array
+    default: []
+    description: "Messages deleted for good: { id, threadId, labelIds }."
+  labelsAdded:
+    type: array
+    default: []
+    description: "Labels added to messages: { id, threadId, labelIds (the labels added) }."
+  labelsRemoved:
+    type: array
+    default: []
+    description: "Labels removed from messages: { id, threadId, labelIds (the labels removed) }, such as INBOX when a message is archived."
+  changeCount:
+    type: number
+    default: 0
+    description: "Entries in the four lists."
+  moreChanges:
+    type: boolean
+    default: false
+    description: "The listing stopped at its limit (500 entries); the rest comes with the next notification."
+  missedChanges:
+    type: boolean
+    default: false
+    description: "Gmail no longer had the history to list (it keeps about a week), so changes were lost and the lists are empty."
+steps:
+  - id: logChanges
+    type: log
+    config:
+      level: info
+      message: "Gmail changes in ${input.emailAddress || 'a watched mailbox'}: ${input.changeCount || 0} change(s), missed changes: ${input.missedChanges || false}, more to come: ${input.moreChanges || false}"

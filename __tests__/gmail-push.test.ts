@@ -148,7 +148,7 @@ describe('Gmail push notifications', () => {
 
   describe('POST /google/webhooks/pubsub', () => {
     let audit: { logWebhookEvent: jest.Mock };
-    let publish: jest.Mock;
+    let changes: { processMailboxNotification: jest.Mock };
     let app: express.Express;
 
     const pushBody = (data: Record<string, unknown> | string) => ({
@@ -169,10 +169,13 @@ describe('Gmail push notifications', () => {
 
     beforeEach(() => {
       audit = { logWebhookEvent: jest.fn(async () => undefined) };
-      publish = jest.fn();
+      changes = { processMailboxNotification: jest.fn(async () => ({ outcome: 'started' })) };
       const routeContext = {
-        getService: jest.fn((id: string) => (id === 'google.GoogleAuditService@1.0.0' ? audit : null)),
-        pubsub: { publish },
+        getService: jest.fn((id: string) => {
+          if (id === 'google.GoogleAuditService@1.0.0') return audit;
+          if (id === 'google.GoogleChangeService@1.0.0') return changes;
+          return null;
+        }),
       };
       app = express();
       app.use(express.json());
@@ -183,10 +186,12 @@ describe('Gmail push notifications', () => {
       app.use('/google/webhooks', webhookRoutes);
     });
 
-    it('records and publishes the change for each user watching the mailbox', async () => {
-      Channel.find.mockResolvedValue([channelFor(USER_ID), channelFor(OTHER_USER_ID)]);
+    it('records the change and hands it to the change service for each user watching the mailbox', async () => {
+      const channels = [channelFor(USER_ID), channelFor(OTHER_USER_ID)];
+      Channel.find.mockResolvedValue(channels);
 
       const res = await notify(pushBody({ emailAddress: 'Person@Example.com', historyId: 987 }));
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(res.status).toBe(204);
       expect(Channel.find).toHaveBeenCalledWith({ service: 'gmail', googleEmail: 'person@example.com', active: true });
@@ -202,10 +207,28 @@ describe('Gmail push notifications', () => {
         ...change(USER_ID),
         subscription: 'projects/example-project/subscriptions/gmail-push',
       });
-      expect(publish.mock.calls).toEqual([
-        ['GOOGLE_WEBHOOK', { googleWebhook: change(USER_ID) }],
-        ['GOOGLE_WEBHOOK', { googleWebhook: change(OTHER_USER_ID) }],
+      const notification = {
+        emailAddress: 'person@example.com',
+        historyId: '987',
+        messageId: 'm-1',
+        publishTime: '2026-12-21T08:00:00Z',
+        subscription: 'projects/example-project/subscriptions/gmail-push',
+      };
+      expect(changes.processMailboxNotification.mock.calls).toEqual([
+        [channels[0], notification],
+        [channels[1], notification],
       ]);
+    });
+
+    it('still acknowledges when the changes cannot be processed', async () => {
+      Channel.find.mockResolvedValue([channelFor(USER_ID)]);
+      changes.processMailboxNotification.mockRejectedValue(new Error('Gmail unavailable'));
+
+      const res = await notify(pushBody({ emailAddress: 'person@example.com', historyId: 2 }));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(res.status).toBe(204);
+      expect(changes.processMailboxNotification).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -237,7 +260,7 @@ describe('Gmail push notifications', () => {
     it('acknowledges a mailbox nobody watches', async () => {
       const res = await notify(pushBody({ emailAddress: 'someone@example.com', historyId: 1 }));
       expect(res.status).toBe(204);
-      expect(publish).not.toHaveBeenCalled();
+      expect(changes.processMailboxNotification).not.toHaveBeenCalled();
     });
 
     it('answers 503, which Pub/Sub retries, when the channels cannot be read', async () => {

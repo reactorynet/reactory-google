@@ -140,6 +140,25 @@ class GoogleAuditService implements Reactory.Service.IReactoryService {
   }
 
   /**
+   * Log what handling a push notification for one user led to (see
+   * `GoogleChangeService`): the outcome, the workflow and how many changes.
+   */
+  async logChangeRun(googleService: string, userId: string, summary?: any): Promise<void> {
+    try {
+      const log = new GoogleAuditLog({
+        userId,
+        service: googleService,
+        method: 'changes',
+        requestSummary: summary,
+        timestamp: new Date(),
+      });
+      await log.save();
+    } catch (err) {
+      logger.error('GoogleAuditService.logChangeRun error:', err);
+    }
+  }
+
+  /**
    * Get an API usage report for a user within a date range.
    */
   async getApiUsageReport(

@@ -16,8 +16,12 @@ import {
   IEmailAddress,
   GmailBodyFormat,
 } from '../types/gmail.types';
+import type { IGmailMailboxChanges, IGmailMessageChange } from '../types/changes.types';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
 import { gmailPushTopic, normaliseMailbox } from '../utils/gmail-push';
+
+/** Entries one `listMailboxChanges` call returns at most, unless asked for another limit. */
+export const MAX_MAILBOX_CHANGES = 500;
 import { bestEffortTextBody, htmlToText } from '../utils/html';
 
 const LABEL_CACHE_TTL = 300;
@@ -563,15 +567,22 @@ class GmailService implements Reactory.Service.IReactoryService {
 
     const profile = await gmail.users.getProfile({ userId: 'me' });
     const googleEmail = normaliseMailbox(profile.data.emailAddress);
+    const watchedLabels = Array.isArray(labelIds) && labelIds.length ? labelIds.map(String) : ['INBOX'];
+
+    // A renewal of a running watch on the same mailbox carries on from where
+    // the last notification left off; anything else starts at the watch.
+    const previous: any = await GoogleWebhookChannel.findOne({ userId: uid, service: 'gmail' });
+    const keepCursor = Boolean(previous?.active && previous.syncCursor && previous.googleEmail === googleEmail);
 
     const res = await gmail.users.watch({
       userId: 'me',
       requestBody: {
         topicName: topic,
-        labelIds: Array.isArray(labelIds) && labelIds.length ? labelIds : ['INBOX'],
+        labelIds: watchedLabels,
       },
     });
 
+    const historyId = String(res.data.historyId || '');
     const expiresAt = Number(res.data.expiration);
     try {
       await GoogleWebhookChannel.findOneAndUpdate(
@@ -579,9 +590,12 @@ class GmailService implements Reactory.Service.IReactoryService {
         {
           userId: uid,
           channelId: `gmail-${uid}-${Date.now()}`,
-          resourceId: String(res.data.historyId || ''),
+          resourceId: historyId,
           service: 'gmail',
           googleEmail,
+          labelIds: watchedLabels,
+          syncCursor: keepCursor ? previous.syncCursor : historyId || null,
+          partnerKey: (this.context?.partner as any)?.key || null,
           expiration: Number.isFinite(expiresAt) && expiresAt > 0 ? new Date(expiresAt) : undefined,
           token: topic,
           active: true,
@@ -600,6 +614,111 @@ class GmailService implements Reactory.Service.IReactoryService {
     }
 
     return res.data;
+  }
+
+  /**
+   * What changed in the user's mailbox after `startHistoryId`: messages added
+   * and deleted, and labels added to and removed from messages. With
+   * `labelIds`, only changes that touch one of those labels are kept (a deleted
+   * message Gmail lists without labels is kept). Stops after `maxChanges`
+   * entries; `moreChanges` then says so, and `historyId` is the last history
+   * record read, so the next listing carries on from there. Otherwise
+   * `historyId` is the mailbox's current one.
+   *
+   * Gmail keeps about a week of history: an older `startHistoryId` is answered
+   * 404 and thrown as `GOOGLE_GMAIL_HISTORY_EXPIRED`.
+   */
+  async listMailboxChanges(
+    userId: string,
+    startHistoryId: string,
+    options: { labelIds?: string[]; maxChanges?: number } = {},
+  ): Promise<IGmailMailboxChanges> {
+    const gmail = await this.getClient(userId);
+    const watched = new Set((options.labelIds || []).map(String));
+    const touchesWatched = (labels: string[]) => watched.size === 0 || labels.some((label) => watched.has(label));
+    const maxChanges = Math.max(1, Number(options.maxChanges) || MAX_MAILBOX_CHANGES);
+
+    const changes: IGmailMailboxChanges = {
+      messagesAdded: [],
+      messagesDeleted: [],
+      labelsAdded: [],
+      labelsRemoved: [],
+      historyId: String(startHistoryId),
+      moreChanges: false,
+    };
+    const seenAdded = new Set<string>();
+    const seenDeleted = new Set<string>();
+    let count = 0;
+    let lastRecordId = String(startHistoryId);
+    let currentHistoryId: string | undefined;
+    let pageToken: string | undefined;
+
+    const toChange = (message: any, labels?: string[] | null): IGmailMessageChange => ({
+      id: String(message?.id || ''),
+      threadId: message?.threadId || undefined,
+      labelIds: (labels || message?.labelIds || []).map(String),
+    });
+
+    do {
+      let res: any;
+      try {
+        res = await gmail.users.history.list({
+          userId: 'me',
+          startHistoryId: String(startHistoryId),
+          pageToken,
+          maxResults: 500,
+          historyTypes: ['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved'],
+        });
+      } catch (err: any) {
+        if (Number(err?.response?.status ?? err?.code) === 404) {
+          throw Object.assign(
+            new Error(`Gmail no longer has the mailbox history from ${startHistoryId}.`),
+            { code: 'GOOGLE_GMAIL_HISTORY_EXPIRED' },
+          );
+        }
+        throw err;
+      }
+      if (res.data.historyId) currentHistoryId = String(res.data.historyId);
+
+      for (const record of res.data.history || []) {
+        if (count >= maxChanges) {
+          changes.moreChanges = true;
+          break;
+        }
+        for (const entry of record.messagesAdded || []) {
+          const change = toChange(entry.message);
+          if (!change.id || seenAdded.has(change.id) || !touchesWatched(change.labelIds)) continue;
+          seenAdded.add(change.id);
+          changes.messagesAdded.push(change);
+          count++;
+        }
+        for (const entry of record.messagesDeleted || []) {
+          const change = toChange(entry.message);
+          if (!change.id || seenDeleted.has(change.id)) continue;
+          if (change.labelIds.length && !touchesWatched(change.labelIds)) continue;
+          seenDeleted.add(change.id);
+          changes.messagesDeleted.push(change);
+          count++;
+        }
+        for (const entry of record.labelsAdded || []) {
+          const change = toChange(entry.message, entry.labelIds);
+          if (!change.id || !touchesWatched(change.labelIds)) continue;
+          changes.labelsAdded.push(change);
+          count++;
+        }
+        for (const entry of record.labelsRemoved || []) {
+          const change = toChange(entry.message, entry.labelIds);
+          if (!change.id || !touchesWatched(change.labelIds)) continue;
+          changes.labelsRemoved.push(change);
+          count++;
+        }
+        if (record.id) lastRecordId = String(record.id);
+      }
+      pageToken = changes.moreChanges ? undefined : res.data.nextPageToken || undefined;
+    } while (pageToken);
+
+    changes.historyId = changes.moreChanges ? lastRecordId : currentHistoryId || lastRecordId;
+    return changes;
   }
 
   async stopWatch(userId: string): Promise<void> {
