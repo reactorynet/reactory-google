@@ -7,3 +7,4 @@ export * from './graphql-enums';
 export * from './doc-text';
 export * from './sheet-values';
 export * from './calendar-push';
+export * from './gmail-push';

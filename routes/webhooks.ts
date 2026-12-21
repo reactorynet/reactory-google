@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import logger from '@reactory/server-core/logging';
 import { GoogleWebhookChannel } from '../models/GoogleWebhookChannel';
 import { channelTokensMatch, readCalendarNotification } from '../utils/calendar-push';
+import { readGmailNotification } from '../utils/gmail-push';
 import { ReactoryRateLimitStore } from '../utils/reactory-rate-limit-store';
 
 const router = express.Router();
@@ -25,90 +26,87 @@ const calendarNotificationLimiter = rateLimit({
 });
 
 /**
- * POST /api/google/webhooks/pubsub
- * Receive Google Pub/Sub push notifications for Gmail, Calendar, Drive, etc.
- *
- * Google sends a JSON body: { message: { data: base64, messageId, publishTime }, subscription }
- * The "data" field is base64-encoded JSON for the resource change notification.
+ * Gmail notifications arrive from Pub/Sub's addresses with no client key, and
+ * each one reads the channel records. Counted per source address through
+ * `core.RateLimiterService`, like Calendar notifications.
  */
-router.post('/pubsub', async (req: Request, res: Response) => {
-  try {
-    // Verify the push token from query param or header
-    const verificationToken = process.env.GOOGLE_PUBSUB_VERIFICATION_TOKEN;
-    if (verificationToken) {
-      const providedToken =
-        req.query.token ||
-        req.headers['x-goog-channel-token'];
+export const PUBSUB_NOTIFICATION_LIMIT = { windowMs: 60 * 1000, limit: 600 };
 
-      if (!providedToken || providedToken !== verificationToken) {
-        logger.warn('PubSub push rejected: invalid verification token');
-        return res.status(403).json({ error: 'Invalid verification token' });
-      }
-    }
+const pubsubNotificationLimiter = rateLimit({
+  ...PUBSUB_NOTIFICATION_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new ReactoryRateLimitStore('google:webhooks:pubsub:'),
+  message: 'Too many Gmail notifications; retry shortly.',
+});
 
-    const body = req.body;
-    if (!body?.message) {
-      // Return 204: Google will not retry if we return 2xx without processing
-      return res.status(204).send();
-    }
+/**
+ * POST /google/webhooks/pubsub
+ * Gmail push notifications, delivered by the push subscription of the topic
+ * `GmailService.watchMailbox` registers. The body is
+ * `{ message: { data, messageId, publishTime }, subscription }`, `data` being
+ * base64 JSON `{ emailAddress, historyId }`.
+ *
+ * The subscription's endpoint must carry `?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>`;
+ * without that variable every notification is refused (403). Pub/Sub retries
+ * any answer that is not 2xx, so a body that is not a Gmail notification and
+ * a mailbox nobody here watches are acknowledged with 204 and dropped, and a
+ * failure reading the channel records is 503. Each active Gmail channel for the
+ * mailbox gets an audit entry and a `GOOGLE_WEBHOOK` event with
+ * `service: 'gmail'`; a failure there still answers 204.
+ */
+router.post('/pubsub', pubsubNotificationLimiter, async (req: Request, res: Response) => {
+  const expectedToken = process.env.GOOGLE_PUBSUB_VERIFICATION_TOKEN;
+  if (!expectedToken) {
+    logger.warn('Gmail notification refused: GOOGLE_PUBSUB_VERIFICATION_TOKEN is not set');
+    return res.status(403).send();
+  }
+  const providedToken = req.query.token ?? req.headers['x-goog-channel-token'];
+  if (!channelTokensMatch(expectedToken, typeof providedToken === 'string' ? providedToken : undefined)) {
+    logger.warn('Gmail notification refused: missing or wrong verification token');
+    return res.status(403).send();
+  }
 
-    const messageData = body.message.data
-      ? Buffer.from(body.message.data, 'base64').toString('utf-8')
-      : null;
-
-    let parsedData: Record<string, any> | null = null;
-    if (messageData) {
-      try {
-        parsedData = JSON.parse(messageData);
-      } catch {
-        logger.warn('PubSub message data could not be parsed as JSON');
-      }
-    }
-
-    // Pass to audit + queue processing asynchronously — respond immediately
-    setImmediate(async () => {
-      try {
-        const context = (req as any).context;
-        if (!context) return;
-
-        const auditService = context.getService('google.GoogleAuditService@1.0.0');
-        if (auditService && parsedData) {
-          await auditService.logWebhookEvent(
-            parsedData.emailAddress || 'system',
-            parsedData.historyId || '',
-            {
-              messageId: body.message.messageId,
-              publishTime: body.message.publishTime,
-              subscription: body.subscription,
-              data: parsedData,
-            },
-          );
-        }
-
-        // Trigger sync queue jobs based on resource type
-        const googleService = context.getService('google.GoogleService@1.0.0');
-        if (googleService && parsedData?.emailAddress) {
-          // Emit webhook event so queue consumers can react
-          context.pubsub?.publish('GOOGLE_WEBHOOK', {
-            googleWebhook: {
-              emailAddress: parsedData.emailAddress,
-              historyId: parsedData.historyId,
-              publishTime: body.message.publishTime,
-            },
-          });
-        }
-      } catch (err) {
-        logger.error('Error processing PubSub webhook:', err);
-      }
-    });
-
-    // Acknowledge immediately to prevent re-delivery
-    return res.status(204).send();
-  } catch (err: any) {
-    logger.error('Error handling PubSub webhook:', err);
-    // Return 204 to prevent Google retrying for transient internal errors
+  const notification = readGmailNotification(req.body);
+  if (!notification) {
     return res.status(204).send();
   }
+
+  let channels: any[];
+  try {
+    const found: any = await GoogleWebhookChannel.find({
+      service: 'gmail',
+      googleEmail: notification.emailAddress,
+      active: true,
+    });
+    channels = Array.isArray(found) ? found : [];
+  } catch (err) {
+    logger.error('Gmail notification: could not read the channel records', err);
+    // Pub/Sub retries anything that is not 2xx.
+    return res.status(503).send();
+  }
+
+  const context = (req as any).context;
+  for (const channel of channels) {
+    try {
+      const change = {
+        service: 'gmail',
+        userId: String(channel.userId),
+        emailAddress: notification.emailAddress,
+        historyId: notification.historyId,
+        messageId: notification.messageId,
+        publishTime: notification.publishTime,
+      };
+      const auditService = context?.getService?.('google.GoogleAuditService@1.0.0');
+      if (auditService) await auditService.logWebhookEvent('gmail', { ...change, subscription: notification.subscription });
+      context?.pubsub?.publish?.('GOOGLE_WEBHOOK', { googleWebhook: change });
+    } catch (err) {
+      // The notification was valid; a failure here must not make Pub/Sub resend it.
+      logger.error('Error processing Gmail notification:', err);
+    }
+  }
+
+  return res.status(204).send();
 });
 
 /**
@@ -174,7 +172,7 @@ router.post('/calendar', calendarNotificationLimiter, async (req: Request, res: 
 });
 
 /**
- * GET /api/google/webhooks/pubsub
+ * GET /google/webhooks/pubsub
  * Handle Google verification challenge (used by some webhook setups).
  */
 router.get('/pubsub', (req: Request, res: Response) => {

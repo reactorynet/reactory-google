@@ -34,8 +34,12 @@ const env = [
     description: 'Public https:// address of this server (no trailing path). Calendar notifications are sent to <this address>/google/webhooks/calendar; watching a calendar fails without it.',
   },
   {
+    key: 'GOOGLE_PUBSUB_TOPIC',
+    description: 'Cloud Pub/Sub topic Gmail publishes mailbox changes to, as projects/<project>/topics/<topic>. Its push subscription must deliver to <public address>/google/webhooks/pubsub?token=<GOOGLE_PUBSUB_VERIFICATION_TOKEN>. Watching a mailbox fails without it.',
+  },
+  {
     key: 'GOOGLE_PUBSUB_VERIFICATION_TOKEN',
-    description: 'Token used to verify notifications from Google.',
+    description: 'Token the Pub/Sub push subscription sends (?token=) with Gmail notifications. Gmail notifications are refused when it is not set.',
     secret: true,
   },
   {

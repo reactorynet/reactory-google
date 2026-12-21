@@ -8,6 +8,8 @@ export interface IGoogleWebhookChannel {
   resourceType?: string;
   /** The calendar a Calendar channel watches. One channel per user and calendar. */
   calendarId?: string;
+  /** The mailbox a Gmail watch covers, lower-cased; Gmail's notifications name only the address. */
+  googleEmail?: string;
   expiration: Date;
   token: string;
   active: boolean;
@@ -41,6 +43,9 @@ const GoogleWebhookChannelSchema = new Schema<IGoogleWebhookChannelDocument>(
       type: String,
     },
     calendarId: {
+      type: String,
+    },
+    googleEmail: {
       type: String,
     },
     expiration: {
