@@ -410,5 +410,31 @@ describe('GoogleAuthService disconnect', () => {
       expect(update.$set.googleEmail).toBe('user@example.com');
       expect(update.$set.refreshTokenEncrypted).toEqual(expect.any(String));
     });
+
+    it('drops the access token cached for the old grant', async () => {
+      store.set(
+        'google:oauth:state:state-1',
+        JSON.stringify({ userId: USER_ID, scopes: ['openid'], nonce: 'n' }),
+      );
+      // Google may already reject this token; getToken would serve it until it expired.
+      store.set(TOKEN_CACHE_KEY, JSON.stringify({ accessToken: 'access-1', expiresAt: new Date(Date.now() + 3000e3) }));
+      const getTokenSpy = (jest.spyOn(OAuth2Client.prototype, 'getToken') as jest.SpyInstance).mockResolvedValue({
+        tokens: {
+          access_token: 'access-2',
+          refresh_token: 'refresh-2',
+          scope: 'openid https://www.googleapis.com/auth/userinfo.email',
+          expiry_date: Date.now() + 3600e3,
+        },
+      });
+      (GoogleToken.findOneAndUpdate as jest.Mock).mockResolvedValue({ userId: USER_ID });
+
+      try {
+        await new GoogleAuthService({} as any, context).handleAuthCallback('code-1', 'state-1');
+      } finally {
+        getTokenSpy.mockRestore();
+      }
+
+      expect(store.has(TOKEN_CACHE_KEY)).toBe(false);
+    });
   });
 });
