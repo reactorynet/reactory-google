@@ -92,6 +92,15 @@ input CalendarEventInput {
   allDay: Boolean
 }
 
+# A Calendar push channel. Google posts to /google/webhooks/calendar when the
+# calendar's events change, until the channel expires; watch again to renew.
+type GoogleCalendarWatch {
+  calendarId: String!
+  channelId: String!
+  expiration: String
+  renewed: Boolean
+}
+
 # Queries
 extend type Query {
   calendarList: [GoogleCalendar!]
@@ -106,4 +115,6 @@ extend type Mutation {
   calendarUpdateEvent(calendarId: String!, eventId: String!, input: CalendarEventInput!): CalendarEvent
   calendarDeleteEvent(calendarId: String!, eventId: String!): Boolean
   calendarQuickAddEvent(calendarId: String!, text: String!): CalendarEvent
+  calendarWatchEvents(calendarId: String): GoogleCalendarWatch
+  calendarStopWatch(calendarId: String): Boolean
 }

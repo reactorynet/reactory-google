@@ -15,17 +15,27 @@
 
 import fs from 'fs';
 import path from 'path';
+import express from 'express';
+import supertest from 'supertest';
 import { buildSchema, parse, validate } from 'graphql';
 import { GoogleAuthService } from '../services/GoogleAuthService';
 import { GoogleToken } from '../models/GoogleToken';
 import AuthResolver from '../graphql/resolvers/AuthResolver';
-import authRouter from '../routes/auth';
+import authRouter, { CALLBACK_LIMIT } from '../routes/auth';
 import forms from '../forms';
 import { buildReturnUrl, normaliseReturnPath } from '../utils/return-path';
 
 jest.mock('../models/GoogleToken');
 jest.mock('../models/GoogleSyncState');
 jest.mock('../models/GoogleWebhookChannel');
+// The callback's rate limiter reaches core.RateLimiterService through a server context.
+const mockCheckLimit = jest.fn();
+jest.mock('@reactory/server-core/context/ReactoryContextProvider', () => ({
+  __esModule: true,
+  default: jest.fn(async () => ({
+    getService: (id: string) => (id === 'core.RateLimiterService@1.0.0' ? { checkLimit: mockCheckLimit } : null),
+  })),
+}));
 
 const USER_ID = 'user123';
 const APP_URL = 'https://app.example.com';
@@ -203,9 +213,26 @@ describe('auth routes', () => {
     process.env = originalEnv;
   });
 
-  it('rate-limits the public callback', () => {
-    const callback = (authRouter as any).stack.find((l: any) => l.route?.path === '/callback').route;
-    expect(callback.stack).toHaveLength(2);
+  it('rate-limits the public callback per address through core.RateLimiterService', async () => {
+    mockCheckLimit.mockReset().mockResolvedValue({ allowed: false, remaining: 0, resetIn: 600 });
+    const app = express();
+    app.use((req, _res, next) => {
+      (req as any).context = request({}).context;
+      next();
+    });
+    app.use('/google/auth', authRouter);
+
+    const res = await supertest(app).get('/google/auth/callback?code=c&state=s');
+
+    expect(res.status).toBe(429);
+    expect(authService.handleAuthCallback).not.toHaveBeenCalled();
+    const [key, max, windowSeconds, identifierType] = mockCheckLimit.mock.calls[0];
+    expect(key).toMatch(/^google:auth:callback:/);
+    expect([max, windowSeconds, identifierType]).toEqual([
+      CALLBACK_LIMIT.limit,
+      CALLBACK_LIMIT.windowMs / 1000,
+      'ip',
+    ]);
   });
 
   it('returns the user to the stored page after a successful consent', async () => {

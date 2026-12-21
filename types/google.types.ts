@@ -49,6 +49,7 @@ export interface IGoogleWebhookChannel {
   resourceId: string;
   service: 'gmail' | 'calendar';
   resourceType?: string;
+  calendarId?: string;
   expiration: Date;
   token: string;
   active: boolean;

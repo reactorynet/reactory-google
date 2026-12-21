@@ -6,6 +6,8 @@ export interface IGoogleWebhookChannel {
   resourceId: string;
   service: 'gmail' | 'calendar';
   resourceType?: string;
+  /** The calendar a Calendar channel watches. One channel per user and calendar. */
+  calendarId?: string;
   expiration: Date;
   token: string;
   active: boolean;
@@ -36,6 +38,9 @@ const GoogleWebhookChannelSchema = new Schema<IGoogleWebhookChannelDocument>(
       required: true,
     },
     resourceType: {
+      type: String,
+    },
+    calendarId: {
       type: String,
     },
     expiration: {
